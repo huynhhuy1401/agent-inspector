@@ -116,6 +116,11 @@ The parts that do the systems work:
 - **Tracking descendants.** Each Toolhelp snapshot walks parent PIDs up to an agent or an
   already-tracked process. Identity is `(pid, creation time)`, so a reused PID never inherits the
   wrong history.
+- **No process missed.** remora puts each agent in a job object of its own (allowed for your own
+  processes, nested inside any job Orca uses), tied to an I/O completion port. Windows posts
+  `JOB_OBJECT_MSG_NEW_PROCESS` the moment any descendant starts, so even a process that lives one
+  millisecond is opened, with its command line read, before it exits. The job allows breakaway and
+  never kills anything.
 - **Nothing lost between samples.** remora keeps an open handle to every tracked process. Windows
   keeps the process object alive while a handle exists, so after a 50 ms process exits remora still
   reads its final CPU time, peak working set, I/O bytes and exit code.
@@ -139,6 +144,9 @@ interface ([`daemon/src/sys`](daemon/src/sys)):
 - **macOS** uses libproc (`proc_listallpids`, `proc_pidinfo`, `proc_pid_rusage`),
   `sysctl(KERN_PROCARGS2)` for command lines, and `lsof` for listening ports. CPU times arrive in
   Mach ticks, which on Apple Silicon are 125/3 ns each, not 1 ns.
+- Neither system tells an unprivileged program when a process starts, so one thread walks only the
+  agents' process trees (`/proc/<pid>/task/*/children`, `proc_listchildpids`) every 5 ms and opens
+  each new process at once, keeping its command line and numbers in case it exits right away.
 - A process is known by its PID plus its start time, as on Windows. Claude Code's native installer
   runs a binary named after its version (`~/.local/share/claude/versions/2.1.310`), so agents are
   recognised by path as well as by name.
@@ -186,8 +194,13 @@ push. A `vX.Y.Z` tag builds the release binaries for all three.
 ## Limits
 
 - **Claude Code transcripts only** for now. Codex keeps similar logs under `~/.codex/sessions`.
-- **Polling, not kernel events.** A process that starts and exits within one 150 ms sample can be
-  missed. File changes are seen only inside the session's working folder, and file *reads* not at all.
+- **Short-lived processes.** On Windows none are missed: each agent runs in a job object of remora's
+  own, so Windows reports every process it starts the moment it starts, and remora keeps its final
+  numbers. Linux and macOS give unprivileged programs no such event, so remora scans the agents'
+  process trees every 5 ms; a process that lives under 5 ms can be missed there.
+- **Files.** File changes are seen only inside the session's working folder, and file *reads* not at
+  all. Recording every file a subprocess reads needs kernel tracing (ETW, fanotify or eBPF, Endpoint
+  Security), which requires admin rights.
 - Attribution between **parallel tool calls** in the same session is a best guess (it prefers the
   shell tool).
 

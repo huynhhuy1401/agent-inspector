@@ -94,6 +94,9 @@ pub struct State {
     /// the plugin's "Explain", the Claude desktop app, other Node programs), remembered by
     /// (pid, creation time) so they are not reopened every sample.
     pub skipped_agents: HashSet<ProcKey>,
+    /// Handles opened the moment a process started (see `sys::take_births`), used in place of
+    /// opening by PID, which fails once a short-lived process is gone.
+    pub born: HashMap<u32, ProcHandle>,
 }
 
 pub fn now_ms() -> i64 {
@@ -183,10 +186,14 @@ impl State {
 
         // 1. Agents come and go.
         self.agents.retain(|pid, a| {
-            by_pid.contains_key(pid)
+            let alive = by_pid.contains_key(pid)
                 && a._handle
                     .as_ref()
-                    .is_none_or(|h| h.status() == Status::Running)
+                    .is_none_or(|h| h.status() == Status::Running);
+            if !alive {
+                sys::unwatch_agent(*pid);
+            }
+            alive
         });
         self.skipped_agents.retain(|(pid, _)| {
             by_pid
@@ -215,6 +222,8 @@ impl State {
                 continue;
             }
             let session = session_arg(&cmdline);
+            // From now on its processes are reported the moment they start (Windows).
+            sys::watch_agent(e.pid);
             self.agents.insert(
                 e.pid,
                 Agent {
@@ -262,7 +271,7 @@ impl State {
             let Some((_, anchor_created, parent_key)) = anchor else {
                 continue;
             };
-            let Some(handle) = ProcHandle::open(e.pid) else {
+            let Some(handle) = self.born.remove(&e.pid).or_else(|| ProcHandle::open(e.pid)) else {
                 continue;
             };
             let Some((create_ms, _)) = handle.times() else {
@@ -315,6 +324,8 @@ impl State {
             live_by_pid.insert(p.pid, p.key());
             self.procs.insert(p.key(), p);
         }
+
+        self.born.clear();
 
         // 3. Metrics, exits, late attribution, orphans.
         let agent_sessions: HashMap<u32, Option<String>> = self

@@ -67,20 +67,37 @@ pub fn snapshot() -> Vec<ProcEntry> {
     let Ok(dir) = fs::read_dir("/proc") else {
         return Vec::new();
     };
-    let mut out = Vec::with_capacity(512);
-    for e in dir.flatten() {
-        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
-            continue;
-        };
-        let Some(st) = read_stat(pid) else { continue };
-        let path =
-            fs::read_link(format!("/proc/{pid}/exe")).map(|p| p.to_string_lossy().into_owned());
-        out.push(ProcEntry {
-            pid,
-            ppid: st.ppid,
-            exe: st.comm,
-            path: path.unwrap_or_default(),
-        });
+    dir.flatten()
+        .filter_map(|e| e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()))
+        .filter_map(entry)
+        .collect()
+}
+
+/// One process's snapshot row.
+pub(super) fn entry(pid: u32) -> Option<ProcEntry> {
+    let st = read_stat(pid)?;
+    let path = fs::read_link(format!("/proc/{pid}/exe")).map(|p| p.to_string_lossy().into_owned());
+    Some(ProcEntry {
+        pid,
+        ppid: st.ppid,
+        exe: st.comm,
+        path: path.unwrap_or_default(),
+    })
+}
+
+/// A process's direct children, from each of its threads' `children` file.
+pub(super) fn children(pid: u32) -> Vec<u32> {
+    let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for t in tasks.flatten() {
+        if let Ok(list) = fs::read_to_string(t.path().join("children")) {
+            out.extend(
+                list.split_whitespace()
+                    .filter_map(|c| c.parse::<u32>().ok()),
+            );
+        }
     }
     out
 }
@@ -89,6 +106,8 @@ pub fn snapshot() -> Vec<ProcEntry> {
 pub struct ProcHandle {
     pid: u32,
     start_ticks: u64,
+    /// Read when opened: a process caught at birth may be gone before anyone asks.
+    cmd: Option<String>,
     last: Cell<Metrics>,
 }
 
@@ -96,11 +115,14 @@ impl ProcHandle {
     /// Fails only when the process is already gone.
     pub fn open(pid: u32) -> Option<Self> {
         let st = read_stat(pid)?;
-        Some(Self {
+        let h = Self {
             pid,
             start_ticks: st.start_ticks,
+            cmd: read_cmdline(pid),
             last: Cell::new(Metrics::default()),
-        })
+        };
+        h.metrics();
+        Some(h)
     }
 
     /// `/proc/<pid>/stat`, as long as the PID still names the same process.
@@ -109,12 +131,12 @@ impl ProcHandle {
     }
 
     /// Start time (Unix ms) and total CPU time (user + system, ms).
+    /// Once the process is gone, the last CPU time seen.
     pub fn times(&self) -> Option<(i64, u64)> {
-        let st = self.stat()?;
-        Some((
-            boot_ms() + ticks_to_ms(self.start_ticks) as i64,
-            ticks_to_ms(st.cpu_ticks),
-        ))
+        let cpu = self
+            .stat()
+            .map_or(self.last.get().cpu_ms, |st| ticks_to_ms(st.cpu_ticks));
+        Some((boot_ms() + ticks_to_ms(self.start_ticks) as i64, cpu))
     }
 
     /// The latest numbers, or the last ones seen once the process is gone.
@@ -162,15 +184,19 @@ impl ProcHandle {
     }
 
     pub fn command_line(&self) -> Option<String> {
-        let raw = fs::read(format!("/proc/{}/cmdline", self.pid)).ok()?;
-        let args: Vec<String> = raw
-            .split(|&b| b == 0)
-            .filter(|a| !a.is_empty())
-            .map(|a| String::from_utf8_lossy(a).into_owned())
-            .collect();
-        // Kernel threads and zombies have no command line.
-        (!args.is_empty()).then(|| super::join_args(args))
+        self.cmd.clone().or_else(|| read_cmdline(self.pid))
     }
+}
+
+fn read_cmdline(pid: u32) -> Option<String> {
+    let raw = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let args: Vec<String> = raw
+        .split(|&b| b == 0)
+        .filter(|a| !a.is_empty())
+        .map(|a| String::from_utf8_lossy(a).into_owned())
+        .collect();
+    // Kernel threads and zombies have no command line.
+    (!args.is_empty()).then(|| super::join_args(args))
 }
 
 /// `VmRSS:    1234 kB` → bytes.

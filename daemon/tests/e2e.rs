@@ -110,6 +110,18 @@ fn run() {
         );
         assert!(!p["exe"].as_str().unwrap_or("").is_empty(), "no name: {p}");
     }
+    // The short-lived process is caught too: by the agent's job object on Windows (with its exit
+    // code), by the 5 ms tree scan on Linux and macOS.
+    let quick = procs
+        .iter()
+        .find(|p| p["cmdline"].as_str().unwrap_or("").contains("exit 3"));
+    assert!(
+        quick.is_some(),
+        "the short-lived process was missed: {detail}"
+    );
+    if cfg!(windows) {
+        assert_eq!(quick.unwrap()["exit_code"], 3, "{detail}");
+    }
 
     // The tool result lands in the trace, with the OS numbers on the span.
     let span = wait_for("the tool result", Duration::from_secs(15), || {
@@ -145,6 +157,15 @@ fn fake_agent() {
         PathBuf::from(std::env::var_os("REMORA_E2E_TRANSCRIPT").expect("transcript path"));
     // The daemon samples every 150 ms; let it take this process for an agent before the child starts.
     std::thread::sleep(Duration::from_millis(1500));
+    // A process too short for polling to see: it exits in a few milliseconds.
+    let quick = if cfg!(windows) {
+        Command::new("cmd").args(["/c", "exit 3"]).status()
+    } else {
+        Command::new("sh")
+            .args(["-c", "sleep 0.03; exit 3"])
+            .status()
+    };
+    quick.expect("run the short-lived process");
     let mut child = if cfg!(windows) {
         let mut c = Command::new("cmd");
         c.args(["/c", "ping -n 3 127.0.0.1 >nul"]);

@@ -20,7 +20,16 @@ pub use linux::{listening_ports, snapshot, terminate, ProcHandle};
 #[cfg(target_os = "macos")]
 pub use macos::{listening_ports, snapshot, terminate, ProcHandle};
 #[cfg(windows)]
-pub use windows::{listening_ports, snapshot, terminate, ProcHandle};
+pub use windows::{
+    listening_ports, snapshot, take_births, terminate, unwatch_agent, watch_agent, ProcHandle,
+};
+
+#[cfg(unix)]
+pub use births::{take_births, unwatch_agent, watch_agent};
+#[cfg(target_os = "linux")]
+use linux as backend;
+#[cfg(target_os = "macos")]
+use macos as backend;
 
 /// One row of a process snapshot.
 #[derive(Clone, Debug, Default)]
@@ -78,6 +87,98 @@ fn join_args(args: impl IntoIterator<Item = String>) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Linux and macOS give an unprivileged program no event when a process starts (the kernel's
+/// process connector, eBPF and Endpoint Security all need root). So one thread walks only the
+/// agents' process trees, every 5 ms instead of the whole system every 150 ms, and opens each new
+/// process the moment it appears. A process that lives under 5 ms can still slip through.
+#[cfg(unix)]
+mod births {
+    use super::{backend, ProcEntry, ProcHandle};
+    use std::collections::{HashMap, HashSet};
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Duration;
+
+    const EVERY: Duration = Duration::from_millis(5);
+
+    struct Scanner {
+        agents: Mutex<HashSet<u32>>,
+        births: Mutex<Vec<(ProcEntry, ProcHandle)>>,
+    }
+
+    fn scanner() -> &'static Scanner {
+        static S: OnceLock<Scanner> = OnceLock::new();
+        S.get_or_init(|| {
+            let _ = std::thread::Builder::new()
+                .name("remora-births".into())
+                .spawn(scan_loop);
+            Scanner {
+                agents: Mutex::new(HashSet::new()),
+                births: Mutex::new(Vec::new()),
+            }
+        })
+    }
+
+    fn scan_loop() {
+        // Processes already seen in the trees, so each is opened once.
+        let mut known: HashSet<u32> = HashSet::new();
+        loop {
+            std::thread::sleep(EVERY);
+            let agents: Vec<u32> = scanner().agents.lock().unwrap().iter().copied().collect();
+            if agents.is_empty() {
+                known.clear();
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+            let mut seen = HashSet::new();
+            let mut fresh = Vec::new();
+            let mut stack = agents;
+            while let Some(pid) = stack.pop() {
+                for child in backend::children(pid) {
+                    if !seen.insert(child) {
+                        continue;
+                    }
+                    if !known.contains(&child) {
+                        if let (Some(entry), Some(handle)) =
+                            (backend::entry(child), ProcHandle::open(child))
+                        {
+                            fresh.push((entry, handle));
+                        }
+                    }
+                    stack.push(child);
+                }
+            }
+            known = seen; // forget the gone, so a reused PID is opened again
+            if !fresh.is_empty() {
+                let mut births = scanner().births.lock().unwrap();
+                births.extend(fresh);
+                if births.len() > 10_000 {
+                    births.drain(..5_000); // nobody is taking them
+                }
+            }
+        }
+    }
+
+    /// Starts following the agent's process tree closely.
+    pub fn watch_agent(pid: u32) -> bool {
+        scanner().agents.lock().unwrap().insert(pid);
+        true
+    }
+
+    pub fn unwatch_agent(pid: u32) {
+        scanner().agents.lock().unwrap().remove(&pid);
+    }
+
+    /// Processes that appeared in agents' trees since the last call, with handles opened while
+    /// they ran, including any that already exited.
+    pub fn take_births() -> Vec<(ProcEntry, ProcHandle)> {
+        let mut by_pid: HashMap<u32, (ProcEntry, ProcHandle)> = HashMap::new();
+        for (e, h) in scanner().births.lock().unwrap().drain(..) {
+            by_pid.insert(e.pid, (e, h));
+        }
+        by_pid.into_values().collect()
+    }
 }
 
 #[cfg(test)]

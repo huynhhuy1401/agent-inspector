@@ -133,20 +133,29 @@ fn sampler_loop(state: Arc<Mutex<State>>) {
     loop {
         let t = Instant::now();
         // Snapshot outside the lock; drop ourselves so the daemon never tracks itself.
-        let snap: Vec<sys::ProcEntry> = sys::snapshot()
+        let mut snap: Vec<sys::ProcEntry> = sys::snapshot()
             .into_iter()
             .filter(|p| p.pid != me)
             .collect();
+        // Processes the OS reported starting since the last pass, even ones already gone.
+        let mut born = std::collections::HashMap::new();
+        for (entry, handle) in sys::take_births() {
+            if !snap.iter().any(|p| p.pid == entry.pid) {
+                snap.push(entry.clone());
+            }
+            born.insert(entry.pid, handle);
+        }
         // Ports only of tracked processes: Linux and macOS look them up per process. The lock is
         // released before the lookup (on macOS it runs lsof).
         let ports = n.is_multiple_of(PORTS_EVERY_N_SAMPLES).then(|| {
             let pids = state.lock().unwrap().live_pids();
             sys::listening_ports(&pids)
         });
-        state
-            .lock()
-            .unwrap()
-            .sample(&snap, now_ms(), ports.as_ref());
+        {
+            let mut st = state.lock().unwrap();
+            st.born = born;
+            st.sample(&snap, now_ms(), ports.as_ref());
+        }
         n = n.wrapping_add(1);
         std::thread::sleep(SAMPLE_EVERY.saturating_sub(t.elapsed()));
     }

@@ -89,22 +89,40 @@ pub fn snapshot() -> Vec<ProcEntry> {
     pids.truncate(n as usize);
     pids.into_iter()
         .filter(|&p| p > 0)
-        .filter_map(|p| {
-            let pid = p as u32;
-            let info = bsd_info(pid)?;
-            let name = c_name(&info.pbi_name);
-            let exe = if name.is_empty() {
-                c_name(&info.pbi_comm)
-            } else {
-                name
-            };
-            Some(ProcEntry {
-                pid,
-                ppid: info.pbi_ppid,
-                exe,
-                path: exe_path(pid),
-            })
-        })
+        .filter_map(|p| entry(p as u32))
+        .collect()
+}
+
+/// One process's snapshot row.
+pub(super) fn entry(pid: u32) -> Option<ProcEntry> {
+    let info = bsd_info(pid)?;
+    let name = c_name(&info.pbi_name);
+    let exe = if name.is_empty() {
+        c_name(&info.pbi_comm)
+    } else {
+        name
+    };
+    Some(ProcEntry {
+        pid,
+        ppid: info.pbi_ppid,
+        exe,
+        path: exe_path(pid),
+    })
+}
+
+/// A process's direct children.
+pub(super) fn children(pid: u32) -> Vec<u32> {
+    let mut pids = vec![0 as libc::pid_t; 512];
+    let bytes = (pids.len() * size_of::<libc::pid_t>()) as c_int;
+    let n =
+        unsafe { libc::proc_listchildpids(pid as libc::pid_t, pids.as_mut_ptr().cast(), bytes) };
+    if n <= 0 {
+        return Vec::new();
+    }
+    pids.truncate((n as usize).min(pids.len()));
+    pids.into_iter()
+        .filter(|&p| p > 0)
+        .map(|p| p as u32)
         .collect()
 }
 
@@ -112,6 +130,8 @@ pub fn snapshot() -> Vec<ProcEntry> {
 pub struct ProcHandle {
     pid: u32,
     start_us: u64,
+    /// Read when opened: a process caught at birth may be gone before anyone asks.
+    cmd: Option<String>,
     last: Cell<Metrics>,
 }
 
@@ -119,11 +139,14 @@ impl ProcHandle {
     /// Fails only when the process is already gone.
     pub fn open(pid: u32) -> Option<Self> {
         let info = bsd_info(pid)?;
-        Some(Self {
+        let h = Self {
             pid,
             start_us: start_us(&info),
+            cmd: proc_args(pid),
             last: Cell::new(Metrics::default()),
-        })
+        };
+        h.metrics();
+        Some(h)
     }
 
     /// The process's BSD info, as long as the PID still names the same process.
@@ -132,9 +155,12 @@ impl ProcHandle {
     }
 
     /// Start time (Unix ms) and total CPU time (user + system, ms).
+    /// Once the process is gone, the last CPU time seen.
     pub fn times(&self) -> Option<(i64, u64)> {
-        self.info()?;
-        let cpu = task_info(self.pid).map_or(self.last.get().cpu_ms, |t| cpu_ms(&t));
+        let alive = self.info().is_some();
+        let cpu = task_info(self.pid)
+            .filter(|_| alive)
+            .map_or(self.last.get().cpu_ms, |t| cpu_ms(&t));
         Some(((self.start_us / 1000) as i64, cpu))
     }
 
@@ -172,7 +198,7 @@ impl ProcHandle {
     }
 
     pub fn command_line(&self) -> Option<String> {
-        proc_args(self.pid)
+        self.cmd.clone().or_else(|| proc_args(self.pid))
     }
 }
 
