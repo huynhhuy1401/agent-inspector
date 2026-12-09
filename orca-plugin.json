@@ -79,5 +79,21 @@
     {
       "kind": "workspace:write"
     }
+  ],
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "Agent Inspector in an Orca tab: an agent's steps grouped by prompt, and a failed npm test open in the inspector with its error and process tree"
+  },
+  "screenshots": [
+    {
+      "path": "assets/screenshot-leftover.png",
+      "alt": "A dev server the agent left running on port 5173, shown with its process tree and a Kill button",
+      "caption": "Processes left running, with Kill"
+    },
+    {
+      "path": "assets/screenshot-explain.png",
+      "alt": "Explain with AI's answer for a failed npm test: what happened, why, the resources used and the fix",
+      "caption": "Explain with AI, using your own agent"
+    }
   ]
 }
