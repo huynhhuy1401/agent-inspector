@@ -2,8 +2,8 @@
 //! processes, the processes those agents spawned, and files touched in their working folders.
 
 use crate::session::Session;
-use crate::sys::{self, ProcEntry, ProcHandle};
-use crate::transcript::{SpanKind, Span};
+use crate::sys::{self, ProcEntry, ProcHandle, Status};
+use crate::transcript::{Span, SpanKind};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -15,9 +15,18 @@ const ATTRIBUTE_WINDOW_MS: i64 = 10_000;
 /// Processes that are just plumbing: never tracked.
 const IGNORED_EXES: &[&str] = &["conhost.exe", "openconsole.exe"];
 /// Hook runners: tracked but hidden by default, and never attributed to a tool call.
-const HOOK_MARKERS: &[&str] = &["agent-hook", "hook claude", "cargo-agents hook", "remora hook"];
+const HOOK_MARKERS: &[&str] = &[
+    "agent-hook",
+    "hook claude",
+    "cargo-agents hook",
+    "remora hook",
+];
 
 pub type ProcKey = (u32, i64); // (pid, creation time ms): unique even when PIDs are reused
+
+/// One tool call's OS totals: processes, CPU ms, peak memory, bytes read, bytes written, processes
+/// alive, orphans among them, and their listening ports.
+type SpanOs = (usize, u64, u64, u64, u64, usize, usize, Vec<u16>);
 
 pub struct Agent {
     pub pid: u32,
@@ -81,8 +90,9 @@ pub struct State {
     pub dirty_procs: HashSet<ProcKey>,
     pub dirty_files: Vec<(String, String, String, char, i64)>,
     pub started_ms: i64,
-    /// Agent-exe processes that are not agent sessions (headless one-shots such as Remora's own
-    /// "Explain"), remembered by (pid, creation time) so they are not reopened every sample.
+    /// Processes that looked like Claude Code but are no agent session (headless one-shots such as
+    /// the plugin's "Explain", the Claude desktop app, other Node programs), remembered by
+    /// (pid, creation time) so they are not reopened every sample.
     pub skipped_agents: HashSet<ProcKey>,
 }
 
@@ -116,13 +126,48 @@ fn valid_uuid(s: &str) -> Option<String> {
     ok.then(|| s.to_ascii_lowercase())
 }
 
-pub fn is_agent_exe(exe: &str) -> bool {
-    exe.eq_ignore_ascii_case("claude.exe")
+/// What a snapshot row alone says about a process being Claude Code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AgentGuess {
+    No,
+    /// A JavaScript runtime: Claude Code when installed from npm, so the command line decides.
+    Runtime,
+    /// Named like Claude Code; the command line still rules out look-alikes.
+    Yes,
+}
+
+/// Claude Code is `claude.exe` on Windows and `claude` elsewhere. Its native installer on Linux and
+/// macOS keeps the binary at `~/.local/share/claude/versions/<version>` behind a `claude` link, so
+/// when started through the real path its name is a version number and only the path tells.
+fn agent_guess(e: &ProcEntry) -> AgentGuess {
+    let exe = e.exe.to_ascii_lowercase();
+    if exe == "claude.exe"
+        || exe == "claude"
+        || e.path.contains("/claude/versions/")
+        || e.path.ends_with("/claude")
+    {
+        AgentGuess::Yes
+    } else if matches!(exe.as_str(), "node" | "node.exe" | "bun" | "bun.exe") {
+        AgentGuess::Runtime
+    } else {
+        AgentGuess::No
+    }
+}
+
+/// Claude Code installed from npm: `node …/@anthropic-ai/claude-code/cli.js`.
+fn is_claude_code_cmd(cmd: &str) -> bool {
+    cmd.contains("claude-code")
+}
+
+/// The Claude desktop app shares the name (`claude.exe`, `Claude`), as do its Electron helpers.
+fn is_desktop_app_cmd(cmd: &str) -> bool {
+    cmd.contains("AnthropicClaude") || cmd.contains(".app/Contents/") || cmd.contains("--type=")
 }
 
 /// A one-shot run that writes no transcript, so there is no session to show.
 fn is_headless_cmd(cmd: &str) -> bool {
-    cmd.split_whitespace().any(|t| t.trim_matches('"') == "--no-session-persistence")
+    cmd.split_whitespace()
+        .any(|t| t.trim_matches('"') == "--no-session-persistence")
 }
 
 fn is_hook_cmd(cmd: &str) -> bool {
@@ -138,28 +183,58 @@ impl State {
 
         // 1. Agents come and go.
         self.agents.retain(|pid, a| {
-            by_pid.contains_key(pid) && a._handle.as_ref().map_or(true, |h| h.exit_code().is_none())
+            by_pid.contains_key(pid)
+                && a._handle
+                    .as_ref()
+                    .is_none_or(|h| h.status() == Status::Running)
         });
-        self.skipped_agents.retain(|(pid, _)| by_pid.get(pid).is_some_and(|e| is_agent_exe(&e.exe)));
-        for e in snap.iter().filter(|e| is_agent_exe(&e.exe)) {
-            if self.agents.contains_key(&e.pid) || self.skipped_agents.iter().any(|k| k.0 == e.pid) {
+        self.skipped_agents.retain(|(pid, _)| {
+            by_pid
+                .get(pid)
+                .is_some_and(|e| agent_guess(e) != AgentGuess::No)
+        });
+        for e in snap {
+            let guess = agent_guess(e);
+            if guess == AgentGuess::No
+                || self.agents.contains_key(&e.pid)
+                || self.skipped_agents.iter().any(|k| k.0 == e.pid)
+            {
                 continue;
             }
             let handle = ProcHandle::open(e.pid);
             let create_ms = handle.as_ref().and_then(|h| h.times()).map_or(now, |t| t.0);
-            let cmdline = handle.as_ref().and_then(|h| h.command_line()).unwrap_or_default();
-            if is_headless_cmd(&cmdline) {
+            let cmdline = handle
+                .as_ref()
+                .and_then(|h| h.command_line())
+                .unwrap_or_default();
+            let no_session = (guess == AgentGuess::Runtime && !is_claude_code_cmd(&cmdline))
+                || is_desktop_app_cmd(&cmdline)
+                || is_headless_cmd(&cmdline);
+            if no_session {
                 self.skipped_agents.insert((e.pid, create_ms));
                 continue;
             }
             let session = session_arg(&cmdline);
-            self.agents.insert(e.pid, Agent { pid: e.pid, create_ms, session, cmdline, _handle: handle });
+            self.agents.insert(
+                e.pid,
+                Agent {
+                    pid: e.pid,
+                    create_ms,
+                    session,
+                    cmdline,
+                    _handle: handle,
+                },
+            );
         }
         self.resolve_agents_without_session_arg();
 
         // 2. New descendants of agents (or of processes we already track).
-        let mut live_by_pid: HashMap<u32, ProcKey> =
-            self.procs.values().filter(|p| p.alive()).map(|p| (p.pid, p.key())).collect();
+        let mut live_by_pid: HashMap<u32, ProcKey> = self
+            .procs
+            .values()
+            .filter(|p| p.alive())
+            .map(|p| (p.pid, p.key()))
+            .collect();
         for e in snap {
             if self.agents.contains_key(&e.pid) || live_by_pid.contains_key(&e.pid) {
                 continue;
@@ -184,26 +259,36 @@ impl State {
                     _ => break,
                 }
             }
-            let Some((_, anchor_created, parent_key)) = anchor else { continue };
-            let Some(handle) = ProcHandle::open(e.pid) else { continue };
-            let Some((create_ms, _)) = handle.times() else { continue };
+            let Some((_, anchor_created, parent_key)) = anchor else {
+                continue;
+            };
+            let Some(handle) = ProcHandle::open(e.pid) else {
+                continue;
+            };
+            let Some((create_ms, _)) = handle.times() else {
+                continue;
+            };
             if create_ms + 50 < anchor_created {
                 continue; // the "parent" PID was reused after this process started
             }
             let cmdline = handle.command_line().unwrap_or_default();
-            let (session, agent_pid, parent_span, parent_hook) = match parent_key.and_then(|k| self.procs.get(&k)) {
-                Some(p) => (p.session.clone(), p.agent_pid, p.span.clone(), p.hook),
-                None => {
-                    let a = &self.agents[&cur];
-                    (a.session.clone(), a.pid, None, false)
-                }
-            };
+            let (session, agent_pid, parent_span, parent_hook) =
+                match parent_key.and_then(|k| self.procs.get(&k)) {
+                    Some(p) => (p.session.clone(), p.agent_pid, p.span.clone(), p.hook),
+                    None => {
+                        let a = &self.agents[&cur];
+                        (a.session.clone(), a.pid, None, false)
+                    }
+                };
             let hook = parent_hook || is_hook_cmd(&cmdline);
             let span = if hook {
                 None
             } else {
                 parent_span.or_else(|| {
-                    session.as_ref().and_then(|s| self.sessions.get(s)).and_then(|s| s.tool_span_at(create_ms, 400))
+                    session
+                        .as_ref()
+                        .and_then(|s| self.sessions.get(s))
+                        .and_then(|s| s.tool_span_at(create_ms, 400))
                 })
             };
             if let Some(s) = &session {
@@ -232,21 +317,42 @@ impl State {
         }
 
         // 3. Metrics, exits, late attribution, orphans.
-        let agent_sessions: HashMap<u32, Option<String>> =
-            self.agents.values().map(|a| (a.pid, a.session.clone())).collect();
-        let span_of: HashMap<ProcKey, Option<String>> = self.procs.iter().map(|(k, p)| (*k, p.span.clone())).collect();
-        let key_by_pid: HashMap<u32, ProcKey> =
-            self.procs.values().filter(|p| p.alive()).map(|p| (p.pid, p.key())).collect();
+        let agent_sessions: HashMap<u32, Option<String>> = self
+            .agents
+            .values()
+            .map(|a| (a.pid, a.session.clone()))
+            .collect();
+        let span_of: HashMap<ProcKey, Option<String>> = self
+            .procs
+            .iter()
+            .map(|(k, p)| (*k, p.span.clone()))
+            .collect();
+        let key_by_pid: HashMap<u32, ProcKey> = self
+            .procs
+            .values()
+            .filter(|p| p.alive())
+            .map(|p| (p.pid, p.key()))
+            .collect();
         for p in self.procs.values_mut() {
             let Some(h) = p.handle.as_ref() else { continue };
-            let before = (p.metrics.cpu_ms, p.metrics.peak_working_set, p.metrics.io_write);
+            let before = (
+                p.metrics.cpu_ms,
+                p.metrics.peak_working_set,
+                p.metrics.io_write,
+            );
             p.metrics = h.metrics();
-            if let Some(code) = h.exit_code() {
-                p.exit_code = Some(code);
+            if let Status::Exited(code) = h.status() {
+                p.exit_code = code;
                 p.exited_ms = Some(now);
                 p.handle = None;
                 self.dirty_procs.insert(p.key());
-            } else if before != (p.metrics.cpu_ms, p.metrics.peak_working_set, p.metrics.io_write) {
+            } else if before
+                != (
+                    p.metrics.cpu_ms,
+                    p.metrics.peak_working_set,
+                    p.metrics.io_write,
+                )
+            {
                 self.dirty_procs.insert(p.key());
             }
             if let Some(ports) = ports {
@@ -263,9 +369,14 @@ impl State {
                 }
             }
             if p.span.is_none() && !p.hook && now - p.create_ms < ATTRIBUTE_WINDOW_MS {
-                let inherited = key_by_pid.get(&p.ppid).and_then(|k| span_of.get(k).cloned().flatten());
+                let inherited = key_by_pid
+                    .get(&p.ppid)
+                    .and_then(|k| span_of.get(k).cloned().flatten());
                 let found = inherited.or_else(|| {
-                    p.session.as_ref().and_then(|s| self.sessions.get(s)).and_then(|s| s.tool_span_at(p.create_ms, 400))
+                    p.session
+                        .as_ref()
+                        .and_then(|s| self.sessions.get(s))
+                        .and_then(|s| s.tool_span_at(p.create_ms, 400))
                 });
                 if found.is_some() {
                     p.span = found;
@@ -274,7 +385,11 @@ impl State {
             }
             if p.alive() && !p.orphan {
                 if let (Some(sid), Some(span_id)) = (&p.session, &p.span) {
-                    let ended = self.sessions.get(sid).and_then(|s| s.span(span_id)).and_then(|s| s.end_ms);
+                    let ended = self
+                        .sessions
+                        .get(sid)
+                        .and_then(|s| s.span(span_id))
+                        .and_then(|s| s.end_ms);
                     if ended.is_some_and(|e| now - e > ORPHAN_AFTER_MS) {
                         p.orphan = true;
                         self.dirty_procs.insert(p.key());
@@ -294,12 +409,29 @@ impl State {
         }
     }
 
+    /// PIDs of the tracked processes still running (whose listening ports are worth looking up).
+    pub fn live_pids(&self) -> HashSet<u32> {
+        self.procs
+            .values()
+            .filter(|p| p.alive())
+            .map(|p| p.pid)
+            .collect()
+    }
+
     /// Claude started without a session id on its command line: match it to the session whose
     /// transcript began shortly after the process started.
     fn resolve_agents_without_session_arg(&mut self) {
-        let claimed: HashSet<String> = self.agents.values().filter_map(|a| a.session.clone()).collect();
-        let pending: Vec<(u32, i64)> =
-            self.agents.values().filter(|a| a.session.is_none()).map(|a| (a.pid, a.create_ms)).collect();
+        let claimed: HashSet<String> = self
+            .agents
+            .values()
+            .filter_map(|a| a.session.clone())
+            .collect();
+        let pending: Vec<(u32, i64)> = self
+            .agents
+            .values()
+            .filter(|a| a.session.is_none())
+            .map(|a| (a.pid, a.create_ms))
+            .collect();
         for (pid, created) in pending {
             let best = self
                 .sessions
@@ -329,14 +461,17 @@ impl State {
             _ => op,
         };
         log.insert(key, FileTouch { op, ts });
-        self.dirty_files.push((session.to_string(), span.to_string(), rel, op, ts));
+        self.dirty_files
+            .push((session.to_string(), span.to_string(), rel, op, ts));
         if let Some(s) = self.sessions.get_mut(session) {
             s.version += 1;
         }
     }
 
     pub fn live_agent_for(&self, session: &str) -> Option<&Agent> {
-        self.agents.values().find(|a| a.session.as_deref() == Some(session))
+        self.agents
+            .values()
+            .find(|a| a.session.as_deref() == Some(session))
     }
 
     // ---------- views ----------
@@ -364,13 +499,15 @@ impl State {
         json!({ "ok": true, "sessions": rows })
     }
 
-    fn span_os(&self, session: &str) -> HashMap<&str, (usize, u64, u64, u64, u64, usize, usize, Vec<u16>)> {
-        let mut m: HashMap<&str, (usize, u64, u64, u64, u64, usize, usize, Vec<u16>)> = HashMap::new();
+    fn span_os(&self, session: &str) -> HashMap<&str, SpanOs> {
+        let mut m: HashMap<&str, SpanOs> = HashMap::new();
         for p in self.procs.values() {
             if p.session.as_deref() != Some(session) || p.hook {
                 continue;
             }
-            let Some(span) = p.span.as_deref() else { continue };
+            let Some(span) = p.span.as_deref() else {
+                continue;
+            };
             let e = m.entry(span).or_default();
             e.0 += 1;
             e.1 += p.metrics.cpu_ms;
@@ -388,7 +525,13 @@ impl State {
         m
     }
 
-    pub fn trace_view(&self, id: &str, since: Option<u64>, limit: usize, with_model: bool) -> Value {
+    pub fn trace_view(
+        &self,
+        id: &str,
+        since: Option<u64>,
+        limit: usize,
+        with_model: bool,
+    ) -> Value {
         let Some(s) = self.sessions.get(id) else {
             return json!({ "ok": false, "error": "unknown session" });
         };
@@ -410,7 +553,10 @@ impl State {
             errors += x.is_error as usize;
             tools += (x.kind == SpanKind::Tool) as usize;
         }
-        let shown: Vec<&&Span> = all.iter().filter(|x| with_model || x.kind == SpanKind::Tool).collect();
+        let shown: Vec<&&Span> = all
+            .iter()
+            .filter(|x| with_model || x.kind == SpanKind::Tool)
+            .collect();
         let skip = shown.len().saturating_sub(limit);
         let spans: Vec<Value> = shown[skip..]
             .iter()
@@ -430,7 +576,11 @@ impl State {
                 })
             })
             .collect();
-        let mine = || self.procs.values().filter(|p| p.session.as_deref() == Some(id) && !p.hook);
+        let mine = || {
+            self.procs
+                .values()
+                .filter(|p| p.session.as_deref() == Some(id) && !p.hook)
+        };
         let agent = self.live_agent_for(id);
         let m = &s.parser.meta;
         json!({
@@ -455,10 +605,17 @@ impl State {
     }
 
     pub fn span_view(&self, id: &str, span_id: &str) -> Value {
-        let Some(s) = self.sessions.get(id) else { return json!({ "ok": false, "error": "unknown session" }) };
-        let Some(span) = s.span(span_id) else { return json!({ "ok": false, "error": "unknown span" }) };
-        let mut procs: Vec<&TrackedProc> =
-            self.procs.values().filter(|p| p.session.as_deref() == Some(id) && p.span.as_deref() == Some(span_id)).collect();
+        let Some(s) = self.sessions.get(id) else {
+            return json!({ "ok": false, "error": "unknown session" });
+        };
+        let Some(span) = s.span(span_id) else {
+            return json!({ "ok": false, "error": "unknown span" });
+        };
+        let mut procs: Vec<&TrackedProc> = self
+            .procs
+            .values()
+            .filter(|p| p.session.as_deref() == Some(id) && p.span.as_deref() == Some(span_id))
+            .collect();
         procs.sort_by_key(|p| p.create_ms);
         let mut files: Vec<Value> = Vec::new();
         let mut groups: BTreeMap<String, usize> = BTreeMap::new();
@@ -520,7 +677,11 @@ impl State {
         let mut i = 0;
         while i < victims.len() {
             let (ppid, pc) = victims[i];
-            for p in self.procs.values().filter(|p| p.alive() && p.ppid == ppid && p.create_ms >= pc) {
+            for p in self
+                .procs
+                .values()
+                .filter(|p| p.alive() && p.ppid == ppid && p.create_ms >= pc)
+            {
                 if !victims.contains(&p.key()) {
                     victims.push(p.key());
                 }
@@ -555,20 +716,75 @@ mod tests {
     #[test]
     fn finds_session_id_on_command_line() {
         let id = "9096aaba-67c3-4ee7-8d8f-a29bcfef13af";
-        assert_eq!(session_arg(&format!("claude.exe --verbose --resume={id} --x")).as_deref(), Some(id));
-        assert_eq!(session_arg(&format!("claude.exe --session-id {id}")).as_deref(), Some(id));
-        assert_eq!(session_arg(&format!("claude -r \"{id}\"")).as_deref(), Some(id));
+        assert_eq!(
+            session_arg(&format!("claude.exe --verbose --resume={id} --x")).as_deref(),
+            Some(id)
+        );
+        assert_eq!(
+            session_arg(&format!("claude.exe --session-id {id}")).as_deref(),
+            Some(id)
+        );
+        assert_eq!(
+            session_arg(&format!("claude -r \"{id}\"")).as_deref(),
+            Some(id)
+        );
         assert_eq!(session_arg("claude.exe --resume"), None);
         assert_eq!(session_arg("claude.exe --resume=not-a-uuid"), None);
     }
 
     #[test]
     fn recognises_hook_runners() {
-        assert!(is_hook_cmd(r"C:\Users\x\.orca\agent-hooks\orca-agent-hook.exe claude"));
+        assert!(is_hook_cmd(
+            r"C:\Users\x\.orca\agent-hooks\orca-agent-hook.exe claude"
+        ));
         assert!(is_hook_cmd("cargo-agents hook claude stop"));
-        assert!(is_headless_cmd(r#"claude.exe -p --no-session-persistence --tools """#));
+        assert!(is_headless_cmd(
+            r#"claude.exe -p --no-session-persistence --tools """#
+        ));
         assert!(!is_headless_cmd("claude.exe --resume=1b2c"));
         assert!(!is_hook_cmd("npm test"));
+    }
+
+    #[test]
+    fn recognises_claude_code_on_every_platform() {
+        let row = |exe: &str, path: &str| ProcEntry {
+            pid: 1,
+            ppid: 0,
+            exe: exe.into(),
+            path: path.into(),
+        };
+        assert_eq!(agent_guess(&row("claude.exe", "")), AgentGuess::Yes);
+        assert_eq!(
+            agent_guess(&row(
+                "claude",
+                "/home/u/.local/share/claude/versions/2.1.310"
+            )),
+            AgentGuess::Yes
+        );
+        assert_eq!(
+            agent_guess(&row(
+                "2.1.310",
+                "/home/u/.local/share/claude/versions/2.1.310"
+            )),
+            AgentGuess::Yes
+        );
+        assert_eq!(
+            agent_guess(&row("node", "/usr/bin/node")),
+            AgentGuess::Runtime
+        );
+        assert_eq!(agent_guess(&row("bash", "/usr/bin/bash")), AgentGuess::No);
+        assert!(is_claude_code_cmd(
+            "node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js --resume x"
+        ));
+        assert!(!is_claude_code_cmd("node server.js"));
+        assert!(is_desktop_app_cmd(
+            r"C:\Users\x\AppData\Local\AnthropicClaude\app-1.0\claude.exe"
+        ));
+        assert!(is_desktop_app_cmd(
+            "/Applications/Claude.app/Contents/MacOS/Claude"
+        ));
+        assert!(is_desktop_app_cmd(r"claude.exe --type=gpu-process"));
+        assert!(!is_desktop_app_cmd("claude --resume=1b2c"));
     }
 
     #[test]

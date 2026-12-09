@@ -28,7 +28,15 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_IO",
 ] }
 
+[target."cfg(unix)".dependencies]
+libc = "0.2.191"
+
 [profile.release]
 opt-level = 3
 lto = "thin"
 strip = true
+
+# A real daemon and a fake agent on the real OS; its own main (see tests/e2e.rs).
+[[test]]
+name = "e2e"
+harness = false

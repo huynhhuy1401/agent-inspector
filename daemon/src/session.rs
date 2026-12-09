@@ -108,8 +108,15 @@ impl Session {
                     let parent = std::fs::read_to_string(p.with_extension("meta.json"))
                         .ok()
                         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-                        .and_then(|v| v.get("toolUseId").and_then(|t| t.as_str()).map(str::to_string));
-                    Subagent { tail: Tail::default(), parser: TranscriptParser::for_subagent(agent, parent) }
+                        .and_then(|v| {
+                            v.get("toolUseId")
+                                .and_then(|t| t.as_str())
+                                .map(str::to_string)
+                        });
+                    Subagent {
+                        tail: Tail::default(),
+                        parser: TranscriptParser::for_subagent(agent, parent),
+                    }
                 });
                 let parser = &mut sub.parser;
                 if let Ok(true) = sub.tail.read_new(&p, |l| parser.feed_line(l)) {
@@ -134,7 +141,9 @@ impl Session {
     }
 
     pub fn span(&self, id: &str) -> Option<&Span> {
-        self.parser.span(id).or_else(|| self.subagents.values().find_map(|s| s.parser.span(id)))
+        self.parser
+            .span(id)
+            .or_else(|| self.subagents.values().find_map(|s| s.parser.span(id)))
     }
 
     /// Tool spans that could own a process created at `t` (open then, or ended within `slack` ms).
@@ -144,13 +153,13 @@ impl Session {
             if s.kind != SpanKind::Tool || s.start_ms - slack > t {
                 continue;
             }
-            let open_at_t = s.end_ms.map_or(true, |e| t <= e + slack);
+            let open_at_t = s.end_ms.is_none_or(|e| t <= e + slack);
             if !open_at_t {
                 continue;
             }
             // Shell tools are what spawn processes; prefer them, then the latest started.
             let score = |x: &Span| (is_shell(&x.name), x.start_ms);
-            if best.map_or(true, |b| score(s) > score(b)) {
+            if best.is_none_or(|b| score(s) > score(b)) {
                 best = Some(s);
             }
         }
@@ -162,14 +171,21 @@ impl Session {
     pub fn file_span_at(&self, t: i64, path: &str) -> Option<String> {
         let mut shell: Option<&Span> = None;
         for s in self.spans() {
-            if s.kind != SpanKind::Tool || s.start_ms - 200 > t || s.end_ms.is_some_and(|e| t > e + 1500) {
+            if s.kind != SpanKind::Tool
+                || s.start_ms - 200 > t
+                || s.end_ms.is_some_and(|e| t > e + 1500)
+            {
                 continue;
             }
             let fname = path.rsplit(['\\', '/']).next().unwrap_or(path);
-            if matches!(s.name.as_str(), "Write" | "Edit" | "MultiEdit" | "NotebookEdit") && s.input.contains(fname) {
+            if matches!(
+                s.name.as_str(),
+                "Write" | "Edit" | "MultiEdit" | "NotebookEdit"
+            ) && s.input.contains(fname)
+            {
                 return Some(s.id.clone());
             }
-            if is_shell(&s.name) && shell.map_or(true, |b| s.start_ms > b.start_ms) {
+            if is_shell(&s.name) && shell.is_none_or(|b| s.start_ms > b.start_ms) {
                 shell = Some(s);
             }
         }
@@ -198,17 +214,29 @@ pub fn claude_projects_dir() -> Option<PathBuf> {
 /// Every session transcript under `~/.claude/projects`, with its modification time.
 pub fn discover() -> Vec<(String, String, PathBuf, i64)> {
     let mut out = Vec::new();
-    let Some(root) = claude_projects_dir() else { return out };
-    let Ok(projects) = std::fs::read_dir(root) else { return out };
+    let Some(root) = claude_projects_dir() else {
+        return out;
+    };
+    let Ok(projects) = std::fs::read_dir(root) else {
+        return out;
+    };
     for p in projects.flatten() {
         let project = p.file_name().to_string_lossy().to_string();
-        let Ok(files) = std::fs::read_dir(p.path()) else { continue };
+        let Ok(files) = std::fs::read_dir(p.path()) else {
+            continue;
+        };
         for f in files.flatten() {
             let path = f.path();
             if path.extension().and_then(|x| x.to_str()) != Some("jsonl") {
                 continue;
             }
-            let Some(id) = path.file_stem().and_then(|s| s.to_str()).map(str::to_string) else { continue };
+            let Some(id) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(str::to_string)
+            else {
+                continue;
+            };
             let mtime = f.metadata().map(|m| mtime_ms(&m)).unwrap_or(0);
             out.push((id, project.clone(), path, mtime));
         }
@@ -231,7 +259,12 @@ mod tests {
         let mut got = Vec::new();
         t.read_new(&p, |l| got.push(l.to_string())).unwrap();
         assert_eq!(got, ["one"]);
-        std::fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(b"o\nthree\n").unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&p)
+            .unwrap()
+            .write_all(b"o\nthree\n")
+            .unwrap();
         t.read_new(&p, |l| got.push(l.to_string())).unwrap();
         assert_eq!(got, ["one", "two", "three"]);
         assert!(!t.read_new(&p, |_| {}).unwrap());

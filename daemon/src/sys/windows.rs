@@ -1,17 +1,19 @@
-//! Thin, safe wrappers over the Win32 calls Remora needs. Everything here works for a normal
-//! (non-admin) user on processes that user owns.
+//! Windows: thin, safe wrappers over the Win32 calls remora needs.
 //!
-//! Key trick: once a process is seen, Remora keeps a handle to it open. Windows keeps the process
-//! object alive while a handle exists, so even after the process exits we can still read its final
-//! CPU time, peak memory, I/O counters and exit code: nothing is lost between two samples.
+//! Key trick: once a process is seen, remora keeps a handle to it open. Windows keeps the process
+//! object alive while a handle exists, so even after the process exits remora can still read its
+//! final CPU time, peak memory, I/O counters and exit code: nothing is lost between two samples.
 
 #![allow(clippy::upper_case_acronyms)]
 
-use std::collections::HashMap;
+use super::{Metrics, ProcEntry, Status};
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 
-use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
@@ -25,7 +27,6 @@ const SYNCHRONIZE: u32 = 0x0010_0000;
 /// `PROCESSINFOCLASS::ProcessCommandLineInformation` (Windows 8.1+).
 const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
 const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
-const STILL_ACTIVE: u32 = 259;
 
 #[link(name = "ntdll")]
 extern "system" {
@@ -50,14 +51,6 @@ extern "system" {
     ) -> u32;
 }
 
-/// One row of a Toolhelp process snapshot.
-#[derive(Clone, Debug)]
-pub struct ProcEntry {
-    pub pid: u32,
-    pub ppid: u32,
-    pub exe: String,
-}
-
 /// Every process on the machine right now (pid, parent pid, image name). ~1 ms for 300 processes.
 pub fn snapshot() -> Vec<ProcEntry> {
     let mut out = Vec::with_capacity(512);
@@ -70,11 +63,16 @@ pub fn snapshot() -> Vec<ProcEntry> {
         e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
         let mut ok = Process32FirstW(snap, &mut e);
         while ok != 0 {
-            let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            let len = e
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(e.szExeFile.len());
             out.push(ProcEntry {
                 pid: e.th32ProcessID,
                 ppid: e.th32ParentProcessID,
                 exe: String::from_utf16_lossy(&e.szExeFile[..len]),
+                path: String::new(),
             });
             ok = Process32NextW(snap, &mut e);
         }
@@ -95,15 +93,6 @@ impl Drop for ProcHandle {
             CloseHandle(self.0);
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Metrics {
-    pub cpu_ms: u64,
-    pub working_set: u64,
-    pub peak_working_set: u64,
-    pub io_read: u64,
-    pub io_write: u64,
 }
 
 impl ProcHandle {
@@ -150,18 +139,15 @@ impl ProcHandle {
         m
     }
 
-    /// `Some(exit code)` once the process has exited.
-    pub fn exit_code(&self) -> Option<u32> {
+    /// Running, or exited with its exit code (the handle keeps the code readable).
+    pub fn status(&self) -> Status {
         unsafe {
             if WaitForSingleObject(self.0, 0) != WAIT_OBJECT_0 {
-                return None;
+                return Status::Running;
             }
             let mut code = 0u32;
-            if GetExitCodeProcess(self.0, &mut code) == 0 || code == STILL_ACTIVE {
-                // STILL_ACTIVE after a signalled wait means the process really did exit with 259.
-                return Some(code);
-            }
-            Some(code)
+            // A signalled handle means the process has exited, even if its code is 259 (STILL_ACTIVE).
+            Status::Exited((GetExitCodeProcess(self.0, &mut code) != 0).then_some(code))
         }
     }
 
@@ -169,7 +155,13 @@ impl ProcHandle {
     pub fn command_line(&self) -> Option<String> {
         unsafe {
             let mut len = 0u32;
-            let st = NtQueryInformationProcess(self.0, PROCESS_COMMAND_LINE_INFORMATION, std::ptr::null_mut(), 0, &mut len);
+            let st = NtQueryInformationProcess(
+                self.0,
+                PROCESS_COMMAND_LINE_INFORMATION,
+                std::ptr::null_mut(),
+                0,
+                &mut len,
+            );
             if st != STATUS_INFO_LENGTH_MISMATCH || len == 0 {
                 return None;
             }
@@ -206,14 +198,24 @@ impl ProcHandle {
 /// PIDs get reused, and we must never kill a stranger.
 pub fn terminate(pid: u32, expected_create_ms: i64) -> Result<(), String> {
     unsafe {
-        let h = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        let h = OpenProcess(
+            PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            pid,
+        );
         if h.is_null() {
-            return Err(format!("cannot open pid {pid} (already gone or access denied)"));
+            return Err(format!(
+                "cannot open pid {pid} (already gone or access denied)"
+            ));
         }
         let guard = ProcHandle(h);
         match guard.times() {
-            Some((created, _)) if (created - expected_create_ms).abs() <= 1 => {}
-            _ => return Err(format!("pid {pid} is now a different process; not killing it")),
+            Some((created, _)) if super::same_start(created, expected_create_ms) => {}
+            _ => {
+                return Err(format!(
+                    "pid {pid} is now a different process; not killing it"
+                ))
+            }
         }
         if TerminateProcess(guard.0, 1) == 0 {
             return Err(format!("TerminateProcess failed for pid {pid}"));
@@ -222,16 +224,28 @@ pub fn terminate(pid: u32, expected_create_ms: i64) -> Result<(), String> {
     Ok(())
 }
 
-/// Listening TCP ports (IPv4 and IPv6) per owning PID.
-pub fn listening_ports() -> HashMap<u32, Vec<u16>> {
+/// Listening TCP ports (IPv4 and IPv6) of the given processes.
+pub fn listening_ports(pids: &HashSet<u32>) -> HashMap<u32, Vec<u16>> {
     const AF_INET: u32 = 2;
     const AF_INET6: u32 = 23;
     const TCP_TABLE_OWNER_PID_LISTENER: i32 = 3;
     let mut map: HashMap<u32, Vec<u16>> = HashMap::new();
-    for (af, row_size, port_off, pid_off) in [(AF_INET, 24usize, 8usize, 20usize), (AF_INET6, 56, 20, 52)] {
+    if pids.is_empty() {
+        return map;
+    }
+    for (af, row_size, port_off, pid_off) in
+        [(AF_INET, 24usize, 8usize, 20usize), (AF_INET6, 56, 20, 52)]
+    {
         let mut size = 0u32;
         unsafe {
-            GetExtendedTcpTable(std::ptr::null_mut(), &mut size, 0, af, TCP_TABLE_OWNER_PID_LISTENER, 0);
+            GetExtendedTcpTable(
+                std::ptr::null_mut(),
+                &mut size,
+                0,
+                af,
+                TCP_TABLE_OWNER_PID_LISTENER,
+                0,
+            );
         }
         if size == 0 {
             continue;
@@ -239,7 +253,14 @@ pub fn listening_ports() -> HashMap<u32, Vec<u16>> {
         let mut buf = vec![0u8; size as usize + 1024];
         size = buf.len() as u32;
         let rc = unsafe {
-            GetExtendedTcpTable(buf.as_mut_ptr().cast(), &mut size, 0, af, TCP_TABLE_OWNER_PID_LISTENER, 0)
+            GetExtendedTcpTable(
+                buf.as_mut_ptr().cast(),
+                &mut size,
+                0,
+                af,
+                TCP_TABLE_OWNER_PID_LISTENER,
+                0,
+            )
         };
         if rc != 0 {
             continue;
@@ -251,10 +272,13 @@ pub fn listening_ports() -> HashMap<u32, Vec<u16>> {
             if base + row_size > buf.len() {
                 break;
             }
+            let pid = rd(base + pid_off);
+            if !pids.contains(&pid) {
+                continue;
+            }
             // The port sits in the low 16 bits in network byte order.
             let raw = rd(base + port_off);
             let port = (((raw & 0xFF) << 8) | ((raw >> 8) & 0xFF)) as u16;
-            let pid = rd(base + pid_off);
             let e = map.entry(pid).or_default();
             if !e.contains(&port) {
                 e.push(port);
@@ -271,37 +295,4 @@ fn ft64(f: FILETIME) -> u64 {
 /// FILETIME counts 100 ns ticks since 1601-01-01.
 fn filetime_to_unix_ms(t: u64) -> i64 {
     (t as i64 - 116_444_736_000_000_000) / 10_000
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sees_itself() {
-        let me = std::process::id();
-        assert!(snapshot().iter().any(|p| p.pid == me));
-        let h = ProcHandle::open(me).expect("open self");
-        let (created, _) = h.times().unwrap();
-        let now = chrono::Utc::now().timestamp_millis();
-        assert!(created <= now && now - created < 600_000);
-        assert!(h.command_line().unwrap().len() > 3);
-        assert!(h.metrics().peak_working_set > 0);
-        assert_eq!(h.exit_code(), None);
-    }
-
-    #[test]
-    fn reads_final_stats_after_exit() {
-        let mut child = std::process::Command::new("cmd").args(["/c", "exit 7"]).spawn().unwrap();
-        let h = ProcHandle::open(child.id()).unwrap();
-        child.wait().unwrap();
-        assert_eq!(h.exit_code(), Some(7));
-        assert!(h.times().is_some());
-    }
-
-    #[test]
-    fn refuses_to_kill_a_reused_pid() {
-        let me = std::process::id();
-        assert!(terminate(me, 0).is_err());
-    }
 }

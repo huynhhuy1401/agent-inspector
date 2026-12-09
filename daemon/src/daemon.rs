@@ -26,11 +26,17 @@ pub fn run() -> ! {
     let listener = match Listener::bind() {
         Ok(l) => l,
         Err(_) => {
-            eprintln!("remora: a daemon is already running ({})", crate::ipc::PIPE_NAME);
+            eprintln!(
+                "remora: a daemon is already running ({})",
+                crate::ipc::endpoint()
+            );
             std::process::exit(1);
         }
     };
-    let state = Arc::new(Mutex::new(State { started_ms: now_ms(), ..State::default() }));
+    let state = Arc::new(Mutex::new(State {
+        started_ms: now_ms(),
+        ..State::default()
+    }));
     let store = match Store::open_default() {
         Ok(s) => Some(s),
         Err(e) => {
@@ -56,7 +62,11 @@ pub fn run() -> ! {
                 eprintln!("remora: loading history failed: {e}");
             }
         }
-        eprintln!("remora: loaded {} sessions in {:?}", st.sessions.len(), t.elapsed());
+        eprintln!(
+            "remora: loaded {} sessions in {:?}",
+            st.sessions.len(),
+            t.elapsed()
+        );
     }
 
     spawn("remora-transcripts", {
@@ -72,12 +82,15 @@ pub fn run() -> ! {
         move || housekeeping_loop(state, store)
     });
 
-    eprintln!("remora: listening on {}", crate::ipc::PIPE_NAME);
+    eprintln!("remora: listening on {}", crate::ipc::endpoint());
     listener.serve(move |req| handle(&state, req))
 }
 
 fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
-    std::thread::Builder::new().name(name.into()).spawn(f).expect("spawn thread");
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(f)
+        .expect("spawn thread");
 }
 
 fn transcripts_loop(state: Arc<Mutex<State>>) {
@@ -88,11 +101,15 @@ fn transcripts_loop(state: Arc<Mutex<State>>) {
         tick += 1;
         let now = now_ms();
         let mut st = state.lock().unwrap();
-        let live: std::collections::HashSet<String> = st.agents.values().filter_map(|a| a.session.clone()).collect();
+        let live: std::collections::HashSet<String> = st
+            .agents
+            .values()
+            .filter_map(|a| a.session.clone())
+            .collect();
         for s in st.sessions.values_mut() {
             // Hot sessions every pass, cold ones every ~5 s.
             let hot = live.contains(&s.id) || now - s.mtime_ms < 15 * 60 * 1000;
-            if hot || tick % 16 == 0 {
+            if hot || tick.is_multiple_of(16) {
                 s.refresh();
             }
         }
@@ -116,9 +133,20 @@ fn sampler_loop(state: Arc<Mutex<State>>) {
     loop {
         let t = Instant::now();
         // Snapshot outside the lock; drop ourselves so the daemon never tracks itself.
-        let snap: Vec<sys::ProcEntry> = sys::snapshot().into_iter().filter(|p| p.pid != me).collect();
-        let ports = (n % PORTS_EVERY_N_SAMPLES == 0).then(sys::listening_ports);
-        state.lock().unwrap().sample(&snap, now_ms(), ports.as_ref());
+        let snap: Vec<sys::ProcEntry> = sys::snapshot()
+            .into_iter()
+            .filter(|p| p.pid != me)
+            .collect();
+        // Ports only of tracked processes: Linux and macOS look them up per process. The lock is
+        // released before the lookup (on macOS it runs lsof).
+        let ports = n.is_multiple_of(PORTS_EVERY_N_SAMPLES).then(|| {
+            let pids = state.lock().unwrap().live_pids();
+            sys::listening_ports(&pids)
+        });
+        state
+            .lock()
+            .unwrap()
+            .sample(&snap, now_ms(), ports.as_ref());
         n = n.wrapping_add(1);
         std::thread::sleep(SAMPLE_EVERY.saturating_sub(t.elapsed()));
     }
@@ -137,7 +165,8 @@ fn housekeeping_loop(state: Arc<Mutex<State>>, mut store: Option<Store>) {
                     eprintln!("remora: flush failed: {e}");
                 }
             }
-            (tick % 2 == 0).then(|| filewatch::wanted_folders(&st))
+            tick.is_multiple_of(2)
+                .then(|| filewatch::wanted_folders(&st))
         };
         if let Some(w) = wanted {
             fw.sync(&w);
@@ -151,7 +180,9 @@ fn ensure_session(st: &mut State, id: &str) -> bool {
     if st.sessions.contains_key(id) {
         return true;
     }
-    if let Some((id, project, path, _)) = session::discover().into_iter().find(|(sid, ..)| sid == id) {
+    if let Some((id, project, path, _)) =
+        session::discover().into_iter().find(|(sid, ..)| sid == id)
+    {
         let mut s = Session::new(id.clone(), project, path);
         s.refresh();
         st.sessions.insert(id, s);
@@ -165,7 +196,11 @@ fn ensure_session(st: &mut State, id: &str) -> bool {
 
 fn handle(state: &Arc<Mutex<State>>, req: Value) -> Value {
     let cmd = req.get("cmd").and_then(Value::as_str).unwrap_or("");
-    let session = req.get("session").and_then(Value::as_str).unwrap_or("").to_string();
+    let session = req
+        .get("session")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let mut st = state.lock().unwrap();
     match cmd {
         "ping" => json!({ "ok": true, "pong": true }),
@@ -177,7 +212,9 @@ fn handle(state: &Arc<Mutex<State>>, req: Value) -> Value {
             "watched_folders": WATCHED.load(Ordering::Relaxed),
             "data_dir": crate::store::data_dir(),
         }),
-        "sessions" => st.sessions_view(req.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize),
+        "sessions" => {
+            st.sessions_view(req.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize)
+        }
         "trace" => {
             if !ensure_session(&mut st, &session) {
                 return json!({ "ok": false, "error": "unknown session" });
@@ -189,9 +226,15 @@ fn handle(state: &Arc<Mutex<State>>, req: Value) -> Value {
         }
         "span" => {
             ensure_session(&mut st, &session);
-            st.span_view(&session, req.get("span").and_then(Value::as_str).unwrap_or(""))
+            st.span_view(
+                &session,
+                req.get("span").and_then(Value::as_str).unwrap_or(""),
+            )
         }
-        "procs" => st.procs_view(&session, req.get("hooks").and_then(Value::as_bool).unwrap_or(false)),
+        "procs" => st.procs_view(
+            &session,
+            req.get("hooks").and_then(Value::as_bool).unwrap_or(false),
+        ),
         "files" => st.files_view(&session),
         "kill" => {
             let pid = req.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32;

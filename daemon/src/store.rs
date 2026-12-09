@@ -10,9 +10,39 @@ pub struct Store {
     db: Connection,
 }
 
+/// Where remora keeps its database and log, and on Linux and macOS its socket:
+/// `%LOCALAPPDATA%\remora`, `~/Library/Application Support/remora` or `~/.local/state/remora`.
+/// `REMORA_DATA_DIR` overrides it. It depends on nothing but the home folder, so the daemon and
+/// the plugin worker always agree on it.
 pub fn data_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("remora")
+    match std::env::var_os("REMORA_DATA_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => platform_base().join("remora"),
+    }
+}
+
+#[cfg(windows)]
+fn platform_base() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+#[cfg(target_os = "macos")]
+fn platform_base() -> PathBuf {
+    home().join("Library").join("Application Support")
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn platform_base() -> PathBuf {
+    home().join(".local").join("state")
+}
+
+#[cfg(unix)]
+fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
 }
 
 impl Store {
@@ -56,14 +86,30 @@ impl Store {
             for k in st.dirty_procs.drain() {
                 let Some(p) = st.procs.get(&k) else { continue };
                 up.execute(params![
-                    p.pid, p.create_ms, p.ppid, p.exe, p.cmdline, p.session, p.agent_pid, p.span, p.hook,
-                    p.exited_ms, p.exit_code, p.metrics.cpu_ms as i64, p.metrics.working_set as i64,
-                    p.metrics.peak_working_set as i64, p.metrics.io_read as i64, p.metrics.io_write as i64,
-                    serde_json::to_string(&p.ports).unwrap_or_default(), p.orphan, now
+                    p.pid,
+                    p.create_ms,
+                    p.ppid,
+                    p.exe,
+                    p.cmdline,
+                    p.session,
+                    p.agent_pid,
+                    p.span,
+                    p.hook,
+                    p.exited_ms,
+                    p.exit_code,
+                    p.metrics.cpu_ms as i64,
+                    p.metrics.working_set as i64,
+                    p.metrics.peak_working_set as i64,
+                    p.metrics.io_read as i64,
+                    p.metrics.io_write as i64,
+                    serde_json::to_string(&p.ports).unwrap_or_default(),
+                    p.orphan,
+                    now
                 ])?;
                 n += 1;
             }
-            let mut fi = tx.prepare_cached("INSERT OR REPLACE INTO files VALUES(?1,?2,?3,?4,?5)")?;
+            let mut fi =
+                tx.prepare_cached("INSERT OR REPLACE INTO files VALUES(?1,?2,?3,?4,?5)")?;
             for (session, span, path, op, ts) in st.dirty_files.drain(..) {
                 fi.execute(params![session, span, path, op.to_string(), ts])?;
                 n += 1;
@@ -77,8 +123,12 @@ impl Store {
     /// running is re-attached if the same process (same PID and creation time) is still alive.
     pub fn load(&self, st: &mut State) -> rusqlite::Result<()> {
         let ids: Vec<String> = st.sessions.keys().cloned().collect();
-        let mut q = self.db.prepare_cached("SELECT * FROM procs WHERE session = ?1")?;
-        let mut fq = self.db.prepare_cached("SELECT span, path, op, ts FROM files WHERE session = ?1")?;
+        let mut q = self
+            .db
+            .prepare_cached("SELECT * FROM procs WHERE session = ?1")?;
+        let mut fq = self
+            .db
+            .prepare_cached("SELECT span, path, op, ts FROM files WHERE session = ?1")?;
         for id in &ids {
             let rows = q.query_map(params![id], |r| {
                 Ok(TrackedProc {
@@ -109,19 +159,35 @@ impl Store {
                 let mut p = p?;
                 if p.exited_ms.is_none() {
                     match ProcHandle::open(p.pid) {
-                        Some(h) if h.times().is_some_and(|(c, _)| (c - p.create_ms).abs() <= 1) => p.handle = Some(h),
+                        Some(h)
+                            if h.times()
+                                .is_some_and(|(c, _)| crate::sys::same_start(c, p.create_ms)) =>
+                        {
+                            p.handle = Some(h)
+                        }
                         _ => p.exited_ms = Some(crate::state::now_ms()),
                     }
                 }
                 st.procs.insert(p.key(), p);
             }
             let files = fq.query_map(params![id], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
             })?;
             let log = st.files.entry(id.clone()).or_default();
             for f in files {
                 let (span, path, op, ts) = f?;
-                log.insert((span, path), FileTouch { op: op.chars().next().unwrap_or('M'), ts });
+                log.insert(
+                    (span, path),
+                    FileTouch {
+                        op: op.chars().next().unwrap_or('M'),
+                        ts,
+                    },
+                );
             }
         }
         Ok(())
@@ -139,7 +205,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.db");
         let mut st = State::default();
-        st.sessions.insert("s1".into(), Session::new("s1".into(), "p".into(), dir.join("s1.jsonl")));
+        st.sessions.insert(
+            "s1".into(),
+            Session::new("s1".into(), "p".into(), dir.join("s1.jsonl")),
+        );
         let p = TrackedProc {
             pid: 4242,
             create_ms: 1,
@@ -152,7 +221,13 @@ mod tests {
             hook: false,
             exited_ms: Some(5),
             exit_code: Some(0),
-            metrics: Metrics { cpu_ms: 10, working_set: 1, peak_working_set: 2048, io_read: 3, io_write: 4 },
+            metrics: Metrics {
+                cpu_ms: 10,
+                working_set: 1,
+                peak_working_set: 2048,
+                io_read: 3,
+                io_write: 4,
+            },
             ports: vec![5173],
             orphan: true,
             handle: None,
@@ -164,7 +239,10 @@ mod tests {
         assert_eq!(store.flush(&mut st).unwrap(), 2);
 
         let mut fresh = State::default();
-        fresh.sessions.insert("s1".into(), Session::new("s1".into(), "p".into(), dir.join("s1.jsonl")));
+        fresh.sessions.insert(
+            "s1".into(),
+            Session::new("s1".into(), "p".into(), dir.join("s1.jsonl")),
+        );
         Store::open(path).unwrap().load(&mut fresh).unwrap();
         let back = &fresh.procs[&(4242, 1)];
         assert_eq!(back.metrics.peak_working_set, 2048);

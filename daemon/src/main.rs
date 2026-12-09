@@ -1,4 +1,4 @@
-﻿//! remora — rides along with your coding agents and records what their tool calls really do.
+//! remora — rides along with your coding agents and records what their tool calls really do.
 
 mod daemon;
 mod filewatch;
@@ -24,6 +24,7 @@ USAGE:
   remora tail [SESSION]        live trace of a session (default: the latest live one)
   remora parse FILE.jsonl      print the spans of a transcript, offline
   remora daemon                run the daemon in this terminal
+  remora rpc JSON              send one raw request to the daemon and print its answer
 ";
 
 fn main() {
@@ -37,6 +38,14 @@ fn main() {
         Some("tail") => cmd_tail(args.get(1).cloned()),
         Some("parse") => match args.get(1) {
             Some(f) => cmd_parse(PathBuf::from(f)),
+            None => usage(),
+        },
+        Some("rpc") => match args.get(1).map(|j| serde_json::from_str::<Value>(j)) {
+            Some(Ok(req)) => cmd_simple(req),
+            Some(Err(e)) => {
+                eprintln!("remora: not JSON: {e}");
+                2
+            }
             None => usage(),
         },
         Some("version" | "--version" | "-V") => {
@@ -69,7 +78,10 @@ fn cmd_start() -> i32 {
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
-            eprintln!("remora: daemon did not come up; see {}", log_path().display());
+            eprintln!(
+                "remora: daemon did not come up; see {}",
+                log_path().display()
+            );
             1
         }
         Err(e) => {
@@ -86,6 +98,7 @@ fn log_path() -> PathBuf {
 /// Starts `remora daemon` with no console window, detached from this process. It first tries to
 /// break away from any job object the caller is in (Orca runs plugin workers in one), so the
 /// daemon survives when the caller exits.
+#[cfg(windows)]
 fn spawn_daemon() -> std::io::Result<u32> {
     use std::os::windows::process::CommandExt;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
@@ -98,7 +111,10 @@ fn spawn_daemon() -> std::io::Result<u32> {
         DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
         DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
     ] {
-        let log = std::fs::OpenOptions::new().create(true).append(true).open(log_path())?;
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_path())?;
         match std::process::Command::new(&exe)
             .arg("daemon")
             .stdin(std::process::Stdio::null())
@@ -114,8 +130,34 @@ fn spawn_daemon() -> std::io::Result<u32> {
     Err(last_err.unwrap())
 }
 
+/// Starts `remora daemon` in a session of its own, so it has no controlling terminal and outlives
+/// the terminal, or the Orca plugin worker, that started it.
+#[cfg(unix)]
+fn spawn_daemon() -> std::io::Result<u32> {
+    use std::os::unix::process::CommandExt;
+    std::fs::create_dir_all(store::data_dir()).ok();
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path())?;
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    cmd.arg("daemon")
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    // SAFETY: setsid is async-signal-safe, which is all pre_exec requires.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    Ok(cmd.spawn()?.id())
+}
+
 fn ask(req: Value) -> Result<Value, String> {
-    ipc::request(&req, Duration::from_secs(5)).map_err(|e| format!("daemon not reachable ({e}); run `remora start`"))
+    ipc::request(&req, Duration::from_secs(5))
+        .map_err(|e| format!("daemon not reachable ({e}); run `remora start`"))
 }
 
 fn ask_autostart(req: Value) -> Result<Value, String> {
@@ -149,7 +191,11 @@ fn cmd_sessions(n: usize) -> i32 {
     for s in v["sessions"].as_array().into_iter().flatten() {
         println!(
             "{} {}  {:>4} spans {:>3} err  {:<10} {}",
-            if s["live"].as_bool() == Some(true) { "●" } else { " " },
+            if s["live"].as_bool() == Some(true) {
+                "●"
+            } else {
+                " "
+            },
             &s["id"].as_str().unwrap_or("")[..8],
             s["spans"],
             s["errors"],
@@ -166,8 +212,15 @@ fn pick_session(want: Option<String>) -> Result<(String, Value), String> {
     let v = ask_autostart(json!({ "cmd": "sessions", "limit": 200 }))?;
     let list = v["sessions"].as_array().cloned().unwrap_or_default();
     let found = match want.as_deref() {
-        None | Some("--latest") => list.iter().find(|s| s["live"] == true).or(list.first()).cloned(),
-        Some(p) => list.iter().find(|s| s["id"].as_str().is_some_and(|id| id.starts_with(p))).cloned(),
+        None | Some("--latest") => list
+            .iter()
+            .find(|s| s["live"] == true)
+            .or(list.first())
+            .cloned(),
+        Some(p) => list
+            .iter()
+            .find(|s| s["id"].as_str().is_some_and(|id| id.starts_with(p)))
+            .cloned(),
     };
     found
         .map(|s| (s["id"].as_str().unwrap_or("").to_string(), s))
@@ -193,7 +246,9 @@ fn cmd_tail(want: Option<String>) -> i32 {
     let mut first = true;
     let mut cutoff = i64::MIN;
     loop {
-        let v = match ask(json!({ "cmd": "trace", "session": id, "limit": if first { 30 } else { 400 } })) {
+        let v = match ask(
+            json!({ "cmd": "trace", "session": id, "limit": if first { 30 } else { 400 } }),
+        ) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("remora: {e}");
@@ -203,15 +258,26 @@ fn cmd_tail(want: Option<String>) -> i32 {
         let spans = v["spans"].as_array().cloned().unwrap_or_default();
         if first {
             // Later polls ask for more history; never print anything older than the first page.
-            cutoff = spans.first().and_then(|s| s["start_ms"].as_i64()).unwrap_or(i64::MIN);
+            cutoff = spans
+                .first()
+                .and_then(|s| s["start_ms"].as_i64())
+                .unwrap_or(i64::MIN);
         }
         first = false;
-        for s in spans.iter().filter(|s| s["start_ms"].as_i64().unwrap_or(0) >= cutoff) {
+        for s in spans
+            .iter()
+            .filter(|s| s["start_ms"].as_i64().unwrap_or(0) >= cutoff)
+        {
             let sid = s["id"].as_str().unwrap_or("").to_string();
             let e = seen.entry(sid.clone()).or_insert((false, false, false));
             let ended = s["end_ms"].is_i64();
             if !ended && !e.0 {
-                println!("{}  \x1b[33m▶\x1b[0m {:<11} {}", clock(s["start_ms"].as_i64().unwrap_or(0)), s["name"].as_str().unwrap_or(""), s["label"].as_str().unwrap_or(""));
+                println!(
+                    "{}  \x1b[33m▶\x1b[0m {:<11} {}",
+                    clock(s["start_ms"].as_i64().unwrap_or(0)),
+                    s["name"].as_str().unwrap_or(""),
+                    s["label"].as_str().unwrap_or("")
+                );
                 e.0 = true;
             }
             if ended && !e.1 {
@@ -225,7 +291,12 @@ fn cmd_tail(want: Option<String>) -> i32 {
                 }
             }
             if s["os"]["orphans"].as_u64().unwrap_or(0) > 0 && !e.2 {
-                let ports: Vec<String> = s["os"]["ports"].as_array().into_iter().flatten().map(|p| format!(":{p}")).collect();
+                let ports: Vec<String> = s["os"]["ports"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|p| format!(":{p}"))
+                    .collect();
                 println!(
                     "              \x1b[33m⚠ {} process(es) from \"{}\" still running after the call returned {}\x1b[0m",
                     s["os"]["orphans"], s["label"].as_str().unwrap_or(""), ports.join(" ")
@@ -265,7 +336,11 @@ fn print_done(s: &Value) {
     if os["files"].as_u64().unwrap_or(0) > 0 {
         extra.push_str(&format!("  \x1b[35m{} files\x1b[0m", os["files"]));
     }
-    let (mark, color) = if s["is_error"] == true { ("✗", "31") } else { ("✓", "32") };
+    let (mark, color) = if s["is_error"] == true {
+        ("✗", "31")
+    } else {
+        ("✓", "32")
+    };
     let sub = if s["agent"].is_string() { "  ↳ " } else { "" };
     println!(
         "{}  \x1b[{color}m{mark}\x1b[0m {sub}{:<11} {:>6}  {}{}",
@@ -289,12 +364,19 @@ fn print_procs(d: &Value) {
                     break;
                 }
                 depth += 1;
-                parent = procs.iter().find(|x| x["pid"].as_u64() == Some(pp)).and_then(|x| x["ppid"].as_u64());
+                parent = procs
+                    .iter()
+                    .find(|x| x["pid"].as_u64() == Some(pp))
+                    .and_then(|x| x["ppid"].as_u64());
             }
             depth
         };
         let status = if p["alive"] == true {
-            if p["orphan"] == true { "\x1b[33mRUNNING (orphan)\x1b[0m".to_string() } else { "running".to_string() }
+            if p["orphan"] == true {
+                "\x1b[33mRUNNING (orphan)\x1b[0m".to_string()
+            } else {
+                "running".to_string()
+            }
         } else {
             format!("exit {}", p["exit_code"])
         };
@@ -317,11 +399,18 @@ fn cmd_parse(path: PathBuf) -> i32 {
         eprintln!("remora: no such file: {}", path.display());
         return 1;
     }
-    let id = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let id = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
     let mut s = session::Session::new(id, String::new(), path);
     s.refresh();
     let m = &s.parser.meta;
-    println!("🐟 {}  ({})\n", m.title.as_deref().unwrap_or("(untitled)"), m.cwd.as_deref().unwrap_or("?"));
+    println!(
+        "🐟 {}  ({})\n",
+        m.title.as_deref().unwrap_or("(untitled)"),
+        m.cwd.as_deref().unwrap_or("?")
+    );
     let spans = s.spans();
     for sp in &spans {
         let v = serde_json::to_value(sp).unwrap();
@@ -330,12 +419,25 @@ fn cmd_parse(path: PathBuf) -> i32 {
         if sp.end_ms.is_some() {
             print_done(&v);
         } else {
-            println!("{}  \x1b[33m▶\x1b[0m {:<11} {}  (no result yet)", clock(sp.start_ms), sp.name, sp.label);
+            println!(
+                "{}  \x1b[33m▶\x1b[0m {:<11} {}  (no result yet)",
+                clock(sp.start_ms),
+                sp.name,
+                sp.label
+            );
         }
     }
-    let tools = spans.iter().filter(|x| x.kind == transcript::SpanKind::Tool).count();
+    let tools = spans
+        .iter()
+        .filter(|x| x.kind == transcript::SpanKind::Tool)
+        .count();
     let errs = spans.iter().filter(|x| x.is_error).count();
-    println!("\n{} spans · {} tool calls · {} failed", spans.len(), tools, errs);
+    println!(
+        "\n{} spans · {} tool calls · {} failed",
+        spans.len(),
+        tools,
+        errs
+    );
     0
 }
 
@@ -343,7 +445,11 @@ fn cmd_parse(path: PathBuf) -> i32 {
 
 fn clock(ms: i64) -> String {
     use chrono::TimeZone;
-    chrono::Local.timestamp_millis_opt(ms).single().map(|t| t.format("%H:%M:%S%.3f").to_string()).unwrap_or_default()
+    chrono::Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .map(|t| t.format("%H:%M:%S%.3f").to_string())
+        .unwrap_or_default()
 }
 
 fn ago(ms: i64) -> String {
@@ -374,11 +480,19 @@ pub fn fmt_bytes(b: u64) -> String {
         v /= 1024.0;
         i += 1;
     }
-    if i == 0 { format!("{b} B") } else { format!("{v:.1} {}", U[i]) }
+    if i == 0 {
+        format!("{b} B")
+    } else {
+        format!("{v:.1} {}", U[i])
+    }
 }
 
 fn fmt_num(n: u64) -> String {
-    if n >= 1000 { format!("{:.1}k", n as f64 / 1000.0) } else { n.to_string() }
+    if n >= 1000 {
+        format!("{:.1}k", n as f64 / 1000.0)
+    } else {
+        n.to_string()
+    }
 }
 
 #[cfg(test)]

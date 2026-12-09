@@ -24,7 +24,10 @@ impl FileWatch {
             .name("remora-files".into())
             .spawn(move || pump(rx, state))
             .expect("spawn file thread");
-        Self { watchers: HashMap::new(), tx }
+        Self {
+            watchers: HashMap::new(),
+            tx,
+        }
     }
 
     /// Watches exactly the folders in `wanted`.
@@ -58,13 +61,19 @@ pub fn wanted_folders(st: &State) -> HashSet<PathBuf> {
     let now = now_ms();
     st.sessions
         .values()
-        .filter(|s| st.live_agent_for(&s.id).is_some() || now - s.parser.meta.last_ms.unwrap_or(0) < ACTIVE_FOR_MS)
+        .filter(|s| {
+            st.live_agent_for(&s.id).is_some()
+                || now - s.parser.meta.last_ms.unwrap_or(0) < ACTIVE_FOR_MS
+        })
         .filter_map(|s| s.parser.meta.cwd.as_ref().map(PathBuf::from))
         .collect()
 }
 
 fn norm(p: &Path) -> String {
-    p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase()
+    p.to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
 }
 
 fn ignored(rel: &str) -> bool {
@@ -92,12 +101,16 @@ fn pump(rx: Receiver<notify::Result<Event>>, state: Arc<Mutex<State>>) {
             let hits: Vec<(String, String, String)> = st
                 .sessions
                 .values()
-                .filter(|s| now - s.parser.meta.last_ms.unwrap_or(0) < ACTIVE_FOR_MS || st.live_agent_for(&s.id).is_some())
+                .filter(|s| {
+                    now - s.parser.meta.last_ms.unwrap_or(0) < ACTIVE_FOR_MS
+                        || st.live_agent_for(&s.id).is_some()
+                })
                 .filter_map(|s| {
                     let cwd = norm(Path::new(s.parser.meta.cwd.as_deref()?));
                     let rest = full.strip_prefix(&cwd)?.strip_prefix('\\')?;
                     // Keep the original casing for display.
-                    let rel = path.to_string_lossy()[path.to_string_lossy().len() - rest.len()..].to_string();
+                    let rel = path.to_string_lossy()[path.to_string_lossy().len() - rest.len()..]
+                        .to_string();
                     if ignored(&rel) {
                         return None;
                     }

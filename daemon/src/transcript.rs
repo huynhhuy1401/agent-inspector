@@ -89,7 +89,11 @@ impl TranscriptParser {
 
     /// A parser for a subagent transcript: its spans hang under the tool span `parent`.
     pub fn for_subagent(agent: String, parent: Option<String>) -> Self {
-        Self { agent: Some(agent), parent, ..Self::default() }
+        Self {
+            agent: Some(agent),
+            parent,
+            ..Self::default()
+        }
     }
 
     pub fn span(&self, id: &str) -> Option<&Span> {
@@ -102,8 +106,13 @@ impl TranscriptParser {
         if line.is_empty() || line.starts_with(r#"{"type":"api-request"#) {
             return;
         }
-        let Ok(v) = serde_json::from_str::<Value>(line) else { return };
-        let ts = v.get("timestamp").and_then(Value::as_str).and_then(parse_ts);
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        let ts = v
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(parse_ts);
         if let Some(ts) = ts {
             self.meta.first_ms = Some(self.meta.first_ms.map_or(ts, |f| f.min(ts)));
             self.meta.last_ms = Some(self.meta.last_ms.map_or(ts, |l| l.max(ts)));
@@ -124,7 +133,10 @@ impl TranscriptParser {
                 self.changes += 1;
             }
             "custom-title" => {
-                self.meta.title = v.get("customTitle").and_then(Value::as_str).map(str::to_string);
+                self.meta.title = v
+                    .get("customTitle")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
                 self.changes += 1;
             }
             "summary" if self.meta.title.is_none() => {
@@ -150,12 +162,24 @@ impl TranscriptParser {
 
     fn on_assistant(&mut self, v: &Value, ts: i64) {
         let Some(msg) = v.get("message") else { return };
-        let msg_id = msg.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-        let model = msg.get("model").and_then(Value::as_str).unwrap_or("model").to_string();
+        let msg_id = msg
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let model = msg
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("model")
+            .to_string();
         if model != "<synthetic>" {
             self.meta.model = Some(model.clone());
         }
-        let blocks = msg.get("content").and_then(Value::as_array).cloned().unwrap_or_default();
+        let blocks = msg
+            .get("content")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
 
         // Model span for this message.
         let sid = format!("m:{msg_id}");
@@ -203,7 +227,11 @@ impl TranscriptParser {
                     Some("thinking") if s.label.is_empty() => s.label = "thinking".into(),
                     Some("tool_use") => {
                         let name = b.get("name").and_then(Value::as_str).unwrap_or("?");
-                        let calls = if s.label.starts_with("→ ") { format!("{}, {name}", s.label) } else { format!("→ {name}") };
+                        let calls = if s.label.starts_with("→ ") {
+                            format!("{}, {name}", s.label)
+                        } else {
+                            format!("→ {name}")
+                        };
                         s.label = calls;
                     }
                     _ => {}
@@ -216,11 +244,17 @@ impl TranscriptParser {
             if b.get("type").and_then(Value::as_str) != Some("tool_use") {
                 continue;
             }
-            let Some(id) = b.get("id").and_then(Value::as_str) else { continue };
+            let Some(id) = b.get("id").and_then(Value::as_str) else {
+                continue;
+            };
             if self.index.contains_key(id) {
                 continue;
             }
-            let name = b.get("name").and_then(Value::as_str).unwrap_or("?").to_string();
+            let name = b
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("?")
+                .to_string();
             let input = b.get("input").cloned().unwrap_or(Value::Null);
             self.push(Span {
                 id: id.to_string(),
@@ -232,7 +266,10 @@ impl TranscriptParser {
                 is_error: false,
                 parent: self.parent.clone(),
                 agent: self.agent.clone(),
-                input: truncate(&serde_json::to_string_pretty(&input).unwrap_or_default(), MAX_TEXT),
+                input: truncate(
+                    &serde_json::to_string_pretty(&input).unwrap_or_default(),
+                    MAX_TEXT,
+                ),
                 output: String::new(),
                 tokens_in: 0,
                 tokens_out: 0,
@@ -257,8 +294,12 @@ impl TranscriptParser {
             if b.get("type").and_then(Value::as_str) != Some("tool_result") {
                 continue;
             }
-            let Some(id) = b.get("tool_use_id").and_then(Value::as_str) else { continue };
-            let Some(&i) = self.index.get(id) else { continue };
+            let Some(id) = b.get("tool_use_id").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(&i) = self.index.get(id) else {
+                continue;
+            };
             let s = &mut self.spans[i];
             s.end_ms = Some(ts.max(s.start_ms));
             s.is_error = b.get("is_error").and_then(Value::as_bool).unwrap_or(false);
@@ -294,7 +335,10 @@ fn prompt_text(c: Option<&Value>) -> Option<String> {
     match c? {
         Value::String(s) => pick(s),
         Value::Array(parts) => parts.iter().find_map(|p| {
-            (p.get("type").and_then(Value::as_str) == Some("text")).then(|| p.get("text").and_then(Value::as_str)).flatten().and_then(pick)
+            (p.get("type").and_then(Value::as_str) == Some("text"))
+                .then(|| p.get("text").and_then(Value::as_str))
+                .flatten()
+                .and_then(pick)
         }),
         _ => None,
     }
@@ -322,7 +366,7 @@ pub fn summarize_input(name: &str, input: &Value) -> String {
     let pick = match name {
         "Bash" | "PowerShell" => s("command"),
         "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => {
-            s("file_path").or(s("notebook_path")).map(|p| return_tail(p))
+            s("file_path").or(s("notebook_path")).map(return_tail)
         }
         "Grep" | "Glob" => s("pattern"),
         "WebFetch" => s("url"),
@@ -332,7 +376,9 @@ pub fn summarize_input(name: &str, input: &Value) -> String {
         _ => None,
     };
     let text = pick.map(str::to_string).or_else(|| {
-        input.as_object().and_then(|o| o.values().find_map(|v| v.as_str().map(str::to_string)))
+        input
+            .as_object()
+            .and_then(|o| o.values().find_map(|v| v.as_str().map(str::to_string)))
     });
     one_line(&text.unwrap_or_default(), 90)
 }
@@ -353,7 +399,11 @@ fn return_tail(p: &str) -> &str {
 }
 
 pub fn one_line(s: &str, max: usize) -> String {
-    let first = s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let first = s
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
     if first.chars().count() <= max {
         first.to_string()
     } else {
@@ -376,7 +426,9 @@ pub fn truncate(s: &str, max: usize) -> String {
 
 /// RFC 3339 → milliseconds since the Unix epoch.
 pub fn parse_ts(s: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(s).ok().map(|d| d.timestamp_millis())
+    chrono::DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|d| d.timestamp_millis())
 }
 
 #[cfg(test)]
