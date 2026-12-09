@@ -1,0 +1,1029 @@
+<!doctype html>
+<!--
+  Agent Inspector's panel. One page serves as both the right-sidebar panel and the custom editor
+  behind Agent Inspector's own tab. The layout is a trace: one line per step, newest turn first,
+  with an overview strip, search and filters on top, and an inspector for the selected step
+  (docked on the right in the tab, sliding in over the list in the sidebar). It follows Orca's
+  own tokens, Geist, Lucide icons and colour for status only. Data comes from the remora daemon.
+  Opened in a plain browser it shows demo data; add ?layout=tab to preview the tab.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Inspector</title>
+<style>
+@font-face { font-family: "Geist"; src: url("fonts/Geist-Variable.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
+/* Geist Mono, not Orca's system mono: Windows' Cascadia Code draws bold inside plugin frames */
+@font-face { font-family: "Geist Mono"; src: url("fonts/GeistMono-Variable.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--orca-card, #171717); overflow: hidden; }
+
+/* ---------- tokens: Orca's frame variables (research 4.1) ---------- */
+.rm {
+  --rm-bg: var(--orca-card, #171717);
+  --rm-canvas: var(--orca-background, #0a0a0a);
+  --rm-raised: var(--orca-popover, #171717);
+  --rm-text: var(--orca-foreground, #f0f0f0);
+  --rm-text-2: var(--orca-muted-foreground, #acacac);
+  --rm-text-3: color-mix(in srgb, var(--orca-muted-foreground, #acacac) 83%, transparent);
+  --rm-line: var(--orca-border, #ffffff12);
+  --rm-line-strong: var(--orca-input, #ffffff26);
+  --rm-hover: color-mix(in srgb, var(--orca-accent, #404040) 50%, transparent);
+  --rm-selected: var(--orca-accent, #404040);
+  --rm-ring: var(--orca-ring, #737373);
+  --rm-code: color-mix(in srgb, var(--orca-foreground, #f0f0f0) 3.5%, transparent);
+  --rm-danger: var(--orca-destructive, #ff6568);
+  --rm-warn: #eab308;
+  --rm-ok: #86efac;
+  --rm-bar: color-mix(in srgb, var(--orca-muted-foreground, #acacac) 42%, transparent);
+  --rm-bar-faint: color-mix(in srgb, var(--orca-muted-foreground, #acacac) 22%, transparent);
+  --rm-pri: var(--orca-primary, #e5e5e5);
+  --rm-pri-fg: var(--orca-primary-foreground, #171717);
+  --rm-r-sm: calc(var(--orca-radius, 10px) * .6);
+  --rm-r-md: calc(var(--orca-radius, 10px) * .8);
+  --rm-r-lg: var(--orca-radius, 10px);
+  --rm-font: var(--orca-font-sans, "Geist", system-ui, "Segoe UI", sans-serif);
+  --rm-mono: "Geist Mono", var(--orca-font-mono, ui-monospace, "Cascadia Code", Consolas, monospace);
+  --ease: cubic-bezier(.4, 0, .2, 1);
+  --gut: 12px;
+  --surface: var(--rm-bg);
+  position: relative; display: flex; height: 100vh; overflow: hidden;
+  font: 400 13px/20px var(--rm-font); color: var(--rm-text); background: var(--rm-bg);
+  -webkit-font-smoothing: antialiased;
+}
+.rm.light { --rm-text-3: var(--orca-muted-foreground, #696969); --rm-warn: #906406; --rm-ok: #147638; --rm-code: color-mix(in srgb, var(--orca-foreground, #0a0a0a) 2%, transparent); }
+.rm.tab { --gut: 16px; }
+.rm *, .rm *::before, .rm *::after { box-sizing: border-box; }
+/* zero specificity, so a component class (.btn, .ftab, .ib…) always beats this reset */
+:where(.rm button) { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: pointer; text-align: inherit; }
+.rm svg { display: block; flex: none; }
+.rm :focus { outline: none; }
+.rm :focus-visible { box-shadow: 0 0 0 2px var(--rm-ring); }
+.rm [data-nav]:focus-visible { box-shadow: inset 0 0 0 2px var(--rm-ring); }
+.rm .btn:focus-visible, .rm .ib:focus-visible, .rm .ftab:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--rm-ring) 50%, transparent); }
+.rm ::-webkit-scrollbar { width: 10px; height: 10px; }
+.rm ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--rm-text) 14%, transparent); border-radius: 10px; border: 3px solid transparent; background-clip: content-box; }
+.rm ::-webkit-scrollbar-corner { background: transparent; }
+
+/* ---------- frame: list column, dock (inspector) ---------- */
+.main { flex: 1; min-width: 0; overflow: auto; background: var(--surface); container: main / inline-size; padding-bottom: 24px; }
+.rm.tab .main { --surface: var(--rm-canvas); }
+/* the inspector: docked on the right in the tab, sliding in over the list in the sidebar */
+.dock { display: none; flex-direction: column; min-width: 0; --surface: var(--rm-raised); background: var(--surface); container: dock / inline-size; }
+.rm.tab.has-dock .dock { display: flex; flex: none; width: clamp(360px, 38%, 560px); border-left: 1px solid var(--rm-line); --surface: var(--rm-bg); }
+.rm:not(.tab) .dock { display: flex; position: absolute; inset: 0; z-index: 20; transform: translateX(100%); visibility: hidden; transition: transform 200ms cubic-bezier(0, 0, 0, 1), visibility 0s linear 200ms; }
+.rm:not(.tab) .dock.open { transform: none; visibility: visible; transition: transform 200ms cubic-bezier(0, 0, 0, 1), visibility 0s; }
+
+/* ---------- small things ---------- */
+.mono { font-family: var(--rm-mono); font-size: 12px; }
+.num { font-variant-numeric: tabular-nums; }
+.t2 { color: var(--rm-text-2); }
+.t3 { color: var(--rm-text-3); }
+.tx-e { color: var(--rm-danger); }
+.tx-w { color: var(--rm-warn); }
+.ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.sp { flex: 1; }
+.r { text-align: right; }
+.small { font-size: 12px; line-height: 16px; margin: 4px 0; }
+.spin { animation: rm-spin 1s linear infinite; }
+@keyframes rm-spin { to { transform: rotate(360deg); } }
+
+/* ---------- shared header ---------- */
+.hd { padding: 8px var(--gut) 4px; }
+.hd1 { display: flex; align-items: center; gap: 4px; height: 32px; }
+.pick { position: relative; display: flex; align-items: center; min-width: 0; flex: 0 1 auto; margin-left: -4px; }
+.pick select { appearance: none; -webkit-appearance: none; max-width: 100%; min-width: 0; background-color: transparent; color: var(--rm-text); border: 0; border-radius: var(--rm-r-sm); font: 600 14px/20px var(--rm-font); padding: 2px 22px 2px 4px; cursor: pointer; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; transition: background-color 120ms var(--ease); }
+.pick select:hover { background-color: var(--rm-hover); }
+.pick select option { background-color: var(--rm-raised); color: var(--rm-text); font: 400 13px var(--rm-font); }
+.pick svg { position: absolute; right: 4px; color: var(--rm-text-3); pointer-events: none; }
+.ib { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--rm-r-md); color: var(--rm-text-2); flex: none; transition: background-color 120ms var(--ease), color 120ms var(--ease); }
+.ib:hover { background: var(--rm-hover); color: var(--rm-text); }
+.rm.tab #opentab, body.demo #opentab { display: none; }
+.live { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--rm-line-strong); color: var(--rm-text-2); font: 500 11px/16px var(--rm-font); white-space: nowrap; flex: none; }
+.live i { width: 6px; height: 6px; border-radius: 50%; background: var(--rm-text-3); }
+.live.on i { background: var(--rm-ok); }
+.hd2 { display: flex; align-items: center; gap: 6px; height: 20px; font-size: 12px; line-height: 16px; color: var(--rm-text-2); white-space: nowrap; overflow: hidden; }
+.hb { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.hb svg { color: var(--rm-text-3); }
+
+/* ---------- summary lines ---------- */
+.sum { padding: 2px var(--gut) 8px; }
+.stl { display: flex; flex-wrap: wrap; gap: 0 16px; font-size: 12px; line-height: 20px; }
+.st { display: inline-flex; align-items: center; gap: 6px; color: var(--rm-text); border-radius: var(--rm-r-sm); }
+button.st:hover { text-decoration: underline; text-decoration-color: var(--rm-line-strong); text-underline-offset: 3px; }
+.dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; flex: none; }
+.dot.de { background: var(--rm-danger); }
+.dot.dw { background: var(--rm-warn); }
+.dot.dk { background: var(--rm-text-2); margin-left: 2px; }
+.res { display: flex; flex-wrap: wrap; gap: 0 12px; font-size: 12px; line-height: 20px; color: var(--rm-text-2); font-variant-numeric: tabular-nums; }
+.res em { font-style: normal; color: var(--rm-text-3); margin-right: 4px; }
+
+/* ---------- toolbar ---------- */
+.bar { position: sticky; top: 0; z-index: 4; background: var(--surface); border-bottom: 1px solid var(--rm-line); padding: 8px var(--gut); display: flex; flex-direction: column; gap: 6px; }
+.search { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px 0 8px; border: 1px solid var(--rm-line-strong); border-radius: var(--rm-r-md); background: color-mix(in srgb, var(--orca-input, #ffffff26) 30%, transparent); color: var(--rm-text-3); transition: border-color 120ms var(--ease); }
+.search:focus-within { border-color: var(--rm-ring); box-shadow: 0 0 0 3px color-mix(in srgb, var(--rm-ring) 50%, transparent); }
+.search input { flex: 1; min-width: 0; background: none; border: 0; padding: 0; color: var(--rm-text); font: 400 13px/20px var(--rm-font); }
+.search input::placeholder { color: var(--rm-text-3); }
+.search input:focus-visible { box-shadow: none; }
+.rm kbd { font: 500 11px/16px var(--rm-mono); color: var(--rm-text-2); border: 1px solid var(--rm-line); border-radius: 4px; padding: 0 4px; }
+.ftabs { display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none; min-width: 0; }
+.ftabs::-webkit-scrollbar { display: none; }
+.ftab { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: var(--rm-r-md); color: var(--rm-text-2); font: 500 12px/16px var(--rm-font); white-space: nowrap; flex: none; transition: background-color 120ms var(--ease), color 120ms var(--ease); }
+.ftab:hover { background: var(--rm-hover); color: var(--rm-text); }
+.ftab.on { background: var(--rm-selected); color: var(--rm-text); }
+.ftab i { font-style: normal; font-weight: 400; color: var(--rm-text-3); font-variant-numeric: tabular-nums; }
+.ftab i.tx-e { color: var(--rm-danger); }
+
+/* ---------- turns and step rows ---------- */
+.turn + .turn { border-top: 1px solid var(--rm-line); }
+.th { display: flex; align-items: flex-start; padding: 8px var(--gut) 6px; cursor: pointer; background: var(--surface); }
+.turn > .th { position: sticky; top: var(--bar-h, 0px); z-index: 3; }
+.tw { width: 20px; height: 20px; flex: none; display: grid; place-items: center; color: var(--rm-text-3); }
+.tw svg { transition: transform 150ms ease-out; }
+.tw.open svg { transform: rotate(90deg); }
+.shut .th .tw svg { transform: rotate(-90deg); }
+.thc { flex: 1; min-width: 0; padding-left: 6px; }
+.tp { font-weight: 500; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.tm { display: flex; align-items: center; flex-wrap: wrap; gap: 0 6px; font-size: 12px; line-height: 16px; color: var(--rm-text-3); }
+.wk { display: inline-flex; align-items: center; gap: 4px; color: var(--rm-text-2); }
+.td { flex: none; margin-left: 8px; font-size: 12px; color: var(--rm-text-2); font-variant-numeric: tabular-nums; }
+.rows { padding: 2px calc(var(--gut) - 8px) 8px; }
+.row { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px 0 calc(8px + var(--lvl, 0) * 12px); border-radius: var(--rm-r-md); cursor: default; transition: background-color 120ms var(--ease); }
+.row:hover { background: var(--rm-hover); }
+.row.sel { background: var(--rm-selected); }
+.row:hover .vb { color: var(--rm-text-2); }
+.gl { width: 14px; display: grid; place-items: center; color: var(--rm-text-3); flex: none; }
+.gl.ge { color: color-mix(in srgb, var(--rm-danger) 70%, transparent); }
+.tx { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vb { color: var(--rm-text-3); transition: color 120ms var(--ease); }
+.dir { color: var(--rm-text-3); }
+.mtx { color: var(--rm-text-2); }
+.mt { flex: none; font-size: 12px; color: var(--rm-text-3); font-variant-numeric: tabular-nums; }
+.fw { flex: none; font-size: 12px; color: var(--rm-danger); }
+.du { flex: none; min-width: 48px; text-align: right; font-size: 12px; color: var(--rm-text-2); font-variant-numeric: tabular-nums; }
+.du.tx-e { color: var(--rm-danger); }
+.tb { display: none; position: relative; flex: none; width: 24%; max-width: 240px; height: 6px; margin: 0 4px; }
+.tb i { position: absolute; top: 0; height: 6px; min-width: 2px; border-radius: 2px; background: var(--rm-bar); }
+.row.sel .tb i:not(.be):not(.bt) { background: var(--rm-text-2); }
+.tb i.be { background: var(--rm-danger); }
+.tb i.bt { min-width: 0; border-radius: 0 2px 2px 0; background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--rm-warn) 75%, transparent) 0 2px, transparent 2px 5px); }
+@container main (min-width: 800px) { .tb { display: block; } }
+@container main (max-width: 360px) { .mt { display: none; } }
+.nest { position: relative; }
+.nest::before { content: ""; position: absolute; top: 0; bottom: 4px; left: calc(17px + (var(--lvl) - 1) * 12px); width: 1px; background: var(--rm-line); }
+
+/* failure and leftover-process blocks: the only tinted surfaces */
+.blk { margin: 2px 8px 6px calc(54px + var(--lvl, 0) * 12px); padding: 6px 8px; border: 1px solid transparent; border-radius: var(--rm-r-md); }
+.blk-e { background: color-mix(in srgb, var(--rm-danger) 10%, transparent); border-color: color-mix(in srgb, var(--rm-danger) 25%, transparent); }
+.blk-w { background: color-mix(in srgb, var(--rm-warn) 10%, transparent); border-color: color-mix(in srgb, var(--rm-warn) 25%, transparent); padding: 2px 4px 2px 8px; }
+.blk pre { margin: 0; font: 12px/18px var(--rm-mono); color: var(--rm-text); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 54px; overflow: hidden; }
+.blk-msg { font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
+.blk-act { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.ol { display: flex; align-items: center; gap: 6px; min-height: 28px; font-size: 12px; line-height: 16px; min-width: 0; }
+.ol > svg { color: var(--rm-warn); }
+.dk-b .blk { margin: 0 0 8px; }
+
+/* buttons (Orca's default, outline and ghost variants) */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid transparent; border-radius: var(--rm-r-md); font: 500 12px/16px var(--rm-font); white-space: nowrap; flex: none; transition: background-color 120ms var(--ease), border-color 120ms var(--ease), color 120ms var(--ease); }
+.btn.xs { height: 24px; padding: 0 8px; }
+.btn.outline { border-color: var(--rm-line-strong); background: color-mix(in srgb, var(--orca-input, #ffffff26) 30%, transparent); color: var(--rm-text); }
+.btn.outline:hover { background: var(--rm-hover); border-color: color-mix(in srgb, var(--rm-text-2) 35%, transparent); }
+.btn.ghost { color: var(--rm-text-2); }
+.btn.ghost:hover { background: var(--rm-hover); color: var(--rm-text); }
+.btn.pri { background: var(--rm-pri); color: var(--rm-pri-fg); }
+.btn.pri:hover { background: color-mix(in srgb, var(--rm-pri) 90%, transparent); }
+.btn.kill { border-color: color-mix(in srgb, var(--rm-danger) 40%, transparent); color: var(--rm-danger); }
+.btn.kill:hover { background: color-mix(in srgb, var(--rm-danger) 10%, transparent); }
+.btn.kill.armed { background: color-mix(in srgb, var(--rm-danger) 60%, transparent); border-color: transparent; color: #fff; }
+.rm.light .btn.kill.armed { background: var(--rm-danger); }
+.lnk { color: var(--rm-text-2); text-decoration: underline; text-decoration-color: var(--rm-line-strong); text-underline-offset: 3px; border-radius: 2px; }
+.lnk:hover { color: var(--rm-text); }
+
+/* key-value list */
+.kv { display: grid; grid-template-columns: 96px minmax(0, 1fr); margin: 0; font-size: 12px; line-height: 16px; }
+.kv dt { color: var(--rm-text-3); padding: 4px 8px 4px 0; }
+.kv dd { margin: 0; padding: 4px 0; color: var(--rm-text); font-variant-numeric: tabular-nums; min-width: 0; overflow-wrap: anywhere; }
+
+/* process table */
+.pt { font-size: 12px; line-height: 16px; }
+.pt-h, .pt-r { display: grid; grid-template-columns: minmax(0, 1fr) 56px 92px 56px 64px; column-gap: 8px; align-items: center; height: 24px; padding: 0 8px; }
+.pt-h { color: var(--rm-text-3); font: 500 11px/16px var(--rm-font); border-bottom: 1px solid var(--rm-line); margin-bottom: 2px; }
+.pt-r { border-radius: var(--rm-r-sm); }
+.pn { display: flex; align-items: center; min-width: 0; align-self: stretch; }
+.ind { flex: none; align-self: stretch; width: calc(var(--d, 0) * 12px); background: repeating-linear-gradient(90deg, transparent 0 5px, var(--rm-line) 5px 6px, transparent 6px 12px); }
+.pt-cmd { font: 11px/16px var(--rm-mono); color: var(--rm-text-3); padding: 0 8px 4px calc(8px + var(--d, 0) * 12px); margin-top: -2px; }
+@container (max-width: 400px) { .pt-h, .pt-r { grid-template-columns: minmax(0, 1fr) 84px 52px 60px; } .pt .pid { display: none; } }
+
+/* changed files */
+.files { font-size: 12px; line-height: 20px; }
+.files div { display: flex; gap: 8px; }
+
+/* inspector */
+.dk-h { display: flex; align-items: flex-start; gap: 8px; padding: 10px var(--gut) 8px; flex: none; }
+.rm:not(.tab) .dk-h { padding-left: calc(var(--gut) - 6px); }
+.dk-h > .gl { width: 16px; height: 20px; }
+.dk-h .back { margin: -4px -4px 0 0; }
+.rm.tab .dk-h .back, .rm:not(.tab) .dk-h .close { display: none; }
+.dk-t { flex: 1; min-width: 0; }
+.dk-title { display: flex; align-items: center; gap: 8px; font: 600 14px/20px var(--rm-font); min-width: 0; }
+.dk-sub { margin-top: 2px; font-size: 12px; line-height: 16px; color: var(--rm-text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dk-sub.mono { font-family: var(--rm-mono); }
+.dk-nav { display: flex; gap: 2px; margin: -4px -6px 0 0; }
+.badge { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px; border-radius: 999px; border: 1px solid transparent; font: 500 11px/16px var(--rm-font); white-space: nowrap; flex: none; }
+.badge.b-e { background: var(--rm-danger); color: #fff; }
+.rm:not(.light) .badge.b-e { background: color-mix(in srgb, var(--rm-danger) 60%, transparent); }
+.badge.b-run { border-color: var(--rm-line-strong); color: var(--rm-text-2); }
+.dk-tabs { display: flex; gap: 16px; height: 32px; padding: 0 var(--gut); border-bottom: 1px solid var(--rm-line); overflow-x: auto; scrollbar-width: none; flex: none; }
+.dk-tabs::-webkit-scrollbar { display: none; }
+.dk-tabs button { display: inline-flex; align-items: center; gap: 4px; font: 500 12px/16px var(--rm-font); color: var(--rm-text-2); border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; transition: color 120ms var(--ease); }
+.dk-tabs button:hover { color: var(--rm-text); }
+.dk-tabs button.on { color: var(--rm-text); border-bottom-color: var(--rm-text); }
+.dk-tabs button i { font-style: normal; font-weight: 400; color: var(--rm-text-3); font-variant-numeric: tabular-nums; }
+.dk-b { flex: 1; overflow: auto; padding: 12px var(--gut) 72px; }
+.sec { display: flex; align-items: center; gap: 6px; height: 28px; margin-top: 12px; font: 600 12px/16px var(--rm-font); color: var(--rm-text-2); }
+.code { margin: 0; padding: 8px 10px; max-height: 320px; overflow: auto; font: 12px/18px var(--rm-mono); color: var(--rm-text); background: var(--rm-code); border: 1px solid var(--rm-line); border-radius: var(--rm-r-md); white-space: pre-wrap; overflow-wrap: anywhere; }
+.code .k { color: var(--rm-text-2); }
+.dk-empty { margin: auto; padding: 24px; max-width: 280px; display: grid; gap: 8px; justify-items: center; text-align: center; font-size: 12px; line-height: 16px; color: var(--rm-text-3); }
+
+/* explain */
+.ex-idle { margin: 0 0 8px; font-size: 12px; line-height: 16px; color: var(--rm-text-2); max-width: 68ch; }
+.ex-foot { margin: 12px 0 0; font-size: 11px; line-height: 16px; color: var(--rm-text-3); }
+.ex-run { display: flex; align-items: center; gap: 8px; min-height: 28px; font-size: 12px; color: var(--rm-text-2); }
+.ex-meta { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; font-size: 12px; line-height: 16px; color: var(--rm-text-3); }
+.md { font-size: 13px; line-height: 20px; max-width: 68ch; overflow-wrap: anywhere; }
+.md p { margin: 0 0 8px; }
+.md ul, .md ol { margin: 0 0 8px; padding-left: 18px; }
+.md li { margin: 2px 0; }
+.md code { font: 12px var(--rm-mono); background: var(--rm-code); border-radius: 4px; padding: 1px 4px; }
+.md b { font-weight: 600; }
+.md .code { margin: 0 0 8px; }
+
+/* empty and loading states */
+.blank { padding: 24px var(--gut); display: grid; gap: 4px; justify-items: start; }
+.blank > svg { color: var(--rm-text-3); margin-bottom: 4px; }
+.blank b { font: 600 13px/20px var(--rm-font); }
+.blank p { margin: 0 0 8px; font-size: 12px; line-height: 16px; color: var(--rm-text-2); max-width: 52ch; overflow-wrap: anywhere; }
+
+/* overview strip and toast */
+.strip { position: relative; height: 16px; margin-top: 8px; cursor: pointer; }
+.strip i { position: absolute; top: 4px; width: 2px; height: 8px; border-radius: 1px; background: var(--rm-bar); }
+.strip i.se { top: 0; height: 16px; background: var(--rm-danger); }
+.strip i.sw { top: 0; height: 16px; background: var(--rm-warn); }
+.strip i.ss { top: 0; height: 16px; background: var(--rm-text); }
+.toast { position: absolute; left: 50%; bottom: 16px; transform: translate(-50%, 8px); opacity: 0; pointer-events: none; z-index: 60; max-width: calc(100% - 32px); padding: 6px 12px; border-radius: var(--rm-r-lg); background: var(--rm-raised); color: var(--rm-text); border: 1px solid var(--rm-line-strong); box-shadow: 0 8px 24px rgba(0, 0, 0, .35); font-size: 12px; line-height: 16px; transition: opacity 200ms cubic-bezier(0, 0, 0, 1), transform 200ms cubic-bezier(0, 0, 0, 1); }
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+@media (prefers-reduced-motion: reduce) {
+  .rm *, .rm *::before, .rm *::after { transition-duration: 0ms !important; }
+  .rm .spin { animation-duration: 1.6s; }
+}
+body.demo { background: #0a0a0a; }
+body.demo .rm:not(.tab) { width: 530px; margin: 0 auto; border-inline: 1px solid var(--rm-line); }
+</style>
+</head>
+<body>
+<div class="rm" id="rm">
+  <main class="main" id="main">
+    <header class="hd">
+      <div class="hd1">
+        <label class="pick"><select id="session" aria-label="Session"></select><i data-ico="down"></i></label>
+        <span class="sp"></span>
+        <button class="ib" id="opentab" data-a="opentab" title="Open Agent Inspector in a tab" aria-label="Open Agent Inspector in a tab"><i data-ico="external" data-s="16"></i></button>
+        <span class="live" id="live"><i></i><span>Idle</span></span>
+      </div>
+      <div class="hd2" id="meta"></div>
+    </header>
+    <div id="blank"></div>
+    <div id="trace" hidden>
+      <div class="sum" id="sum"></div>
+      <div class="bar" id="bar">
+        <label class="search"><i data-ico="search"></i><input id="q" placeholder="Search steps…" aria-label="Search steps" autocomplete="off" spellcheck="false"><kbd>/</kbd></label>
+        <div class="ftabs" id="ftabs" role="group" aria-label="Filter steps"></div>
+      </div>
+      <div id="list"></div>
+    </div>
+  </main>
+  <aside class="dock" id="dock" aria-label="Details"></aside>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</div>
+<script>
+(() => {
+'use strict';
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const LIVE = typeof window.orca === 'object' && !!window.orca && !!window.orca.host;
+const FOLLOW = '__follow__';
+const RM = $('rm');
+
+// ---------------- icons: Lucide (ISC), stroke 2 ----------------
+const L = {
+  terminal: '<path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/>',
+  shell: '<path d="M12 19h8"/><path d="m4 17 6-6-6-6"/>',
+  eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
+  pencil: '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
+  bot: '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
+  todo: '<path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/>',
+  plug: '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
+  wrench: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+  msg: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  loader: '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  right: '<path d="m9 18 6-6-6-6"/>',
+  down: '<path d="m6 9 6 6 6-6"/>',
+  left: '<path d="m15 18-6-6 6-6"/>',
+  up: '<path d="m18 15-6-6-6 6"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  branch: '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+};
+const ico = (n, s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${L[n] || L.wrench}</svg>`;
+const spin = (s = 14) => `<svg class="spin" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${L.loader}</svg>`;
+document.querySelectorAll('[data-ico]').forEach((e) => { e.outerHTML = ico(e.dataset.ico, +e.dataset.s || 14); });
+
+// ---------------- formatting ----------------
+const dur = (ms) => ms < 1000 ? `${Math.max(0, Math.round(ms))}ms` : ms < 60000 ? `${(ms / 1000).toFixed(1)}s` : ms < 3600000 ? `${Math.floor(ms / 60000)}m ${String(Math.floor(ms % 60000 / 1000)).padStart(2, '0')}s` : `${Math.floor(ms / 3600000)}h ${String(Math.floor(ms % 3600000 / 60000)).padStart(2, '0')}m`;
+const bytes = (n) => { const u = ['B', 'KB', 'MB', 'GB', 'TB']; let v = n || 0, i = 0; while (v >= 1024 && i < 4) { v /= 1024; i++; } return i ? `${v.toFixed(v >= 100 ? 0 : 1)} ${u[i]}` : `${n || 0} B`; };
+const num = (n) => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n ?? 0);
+const ago = (ms, now) => { const s = Math.max(0, Math.round((now - ms) / 1000)); return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`; };
+const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+function md(text) {
+  const inline = (t) => esc(t).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+  let html = '', list = null, code = null;
+  for (const raw of String(text || '').split('\n')) {
+    if (/^\s*```/.test(raw)) {
+      if (code === null) { if (list) { html += `</${list}>`; list = null; } code = []; }
+      else { html += `<pre class="code">${esc(code.join('\n'))}</pre>`; code = null; }
+      continue;
+    }
+    if (code !== null) { code.push(raw); continue; }
+    const ul = raw.match(/^\s*[-*•]\s+(.*)/), ol = raw.match(/^\s*\d+[.)]\s+(.*)/), m = ul || ol, k = ul ? 'ul' : 'ol';
+    if (m) { if (list !== k) { if (list) html += `</${list}>`; html += `<${k}>`; list = k; } html += `<li>${inline(m[1])}</li>`; continue; }
+    if (list) { html += `</${list}>`; list = null; }
+    if (raw.trim()) html += `<p>${inline(raw.replace(/^#+\s*/, ''))}</p>`;
+  }
+  if (code !== null) html += `<pre class="code">${esc(code.join('\n'))}</pre>`;
+  return html + (list ? `</${list}>` : '');
+}
+function fmtJson(str) {
+  let o;
+  try { o = JSON.parse(str); } catch { return esc(str); }
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return esc(JSON.stringify(o, null, 2));
+  return Object.entries(o).map(([k, v]) => `<span class="k">${esc(k)}</span>  ${esc(typeof v === 'string' ? v : JSON.stringify(v, null, 2))}`).join('\n');
+}
+const push = (m, k, v) => { if (!m.has(k)) m.set(k, []); m.get(k).push(v); };
+const toggle = (set, v) => (set.has(v) ? set.delete(v) : set.add(v));
+const pkey = (p) => `${p.pid}:${p.create_ms}`;
+
+// ---------------- data source ----------------
+async function request(name, input, timeoutMs) {
+  if (!LIVE) return demo(name, input);
+  const params = { name };
+  if (input !== undefined) params.input = input;
+  if (timeoutMs) params.timeoutMs = timeoutMs;
+  const r = await window.orca.host.call('plugin.request', params);
+  return r.output;
+}
+
+// ---------------- state ----------------
+const S = {
+  status: null, sessions: [], focused: [], pick: FOLLOW, trace: null, version: undefined, traceId: null, isTab: false,
+  q: '', filter: 'all', sel: null, dockOpen: false, tab: 'summary',
+  open: new Set(), shut: new Set(), // subagents shown expanded, turns folded away
+  detail: new Map(), confirm: null, explain: new Map(), aiLabel: 'Claude Code', err: null, stripIds: [],
+  spans: new Map(), needFull: true, fullTick: 0, // every step of the session, by id (see refresh)
+};
+try { const v = JSON.parse(localStorage.getItem('remora.ui') || '{}'); S.pick = v.pick || FOLLOW; S.filter = v.filter || 'all'; } catch {}
+const save = () => { try { localStorage.setItem('remora.ui', JSON.stringify({ pick: S.pick, filter: S.filter })); } catch {} };
+function currentSession() {
+  const ids = new Set(S.sessions.map((s) => s.id));
+  if (S.pick !== FOLLOW) return ids.has(S.pick) ? S.pick : S.sessions[0]?.id ?? null;
+  return S.focused.find((id) => ids.has(id)) ?? S.sessions.find((s) => s.live)?.id ?? S.sessions[0]?.id ?? null;
+}
+const spanById = (id) => S.spans.get(id);
+
+// ---------------- refresh loop ----------------
+// The daemon sends the newest `limit` steps of a session. Asking for only the newest 600 made every
+// older turn come back empty (0 calls) once a session grew past that, typically around a
+// compaction. So the panel loads the whole session once, then merges in just the newest steps on
+// each 1.5 s tick. Older steps can still change (a leftover process exits, a long subagent ends),
+// so the whole session is fetched again every 30 s when anything changed, and after a Kill.
+const WINDOW = 600, ALL = 1e6, FULL_EVERY = 20; // FULL_EVERY in ticks
+let tickN = 0, busy = false;
+async function refresh(force) {
+  if (busy) return;
+  busy = true; tickN++;
+  try {
+    if (!S.status || !S.status.running) {
+      if (!force && S.status && tickN % 4 !== 1) return;
+      S.status = await request('remora.status', { start: !!force }, 15000).catch((e) => ({ running: false, error: e.message || String(e), hint: '' }));
+      if (!S.status.running) { render(); return; }
+    }
+    if (tickN % 3 === 1 || !S.sessions.length) { S.sessions = await request('remora.sessions'); renderHeader(); }
+    const id = currentSession();
+    if (!id) { render(); return; }
+    if (id !== S.traceId) {
+      S.traceId = id; S.version = undefined; S.trace = null; S.sel = null; S.dockOpen = false;
+      S.detail.clear(); S.open.clear(); S.shut.clear(); S.spans.clear(); S.needFull = true;
+    }
+    const full = S.needFull || tickN - S.fullTick >= FULL_EVERY;
+    const input = { session: id, limit: full ? ALL : WINDOW, model: true };
+    if (S.version !== undefined && !S.needFull) input.since = S.version; // "unchanged" if nothing moved
+    const t = await request('remora.trace', input);
+    if (full) { S.needFull = false; S.fullTick = tickN; }
+    let changed = false;
+    if (!t.unchanged) {
+      if (full) S.spans.clear();
+      for (const s of t.spans) S.spans.set(s.id, s);
+      t.spans = [...S.spans.values()].sort((a, b) => a.start_ms - b.start_ms);
+      S.version = t.version; S.trace = t; S.err = null; changed = true;
+    }
+    if (changed) { await refreshDetails(); render(); }
+    else if (tickN % 4 === 0) await refreshDetails(true);
+  } catch (e) {
+    if (e && (e.code === 'unavailable' || e.code === 'timeout')) S.status = { running: false, error: e.message, hint: '' };
+    else S.err = e && e.message ? e.message : String(e);
+    render();
+  } finally { busy = false; }
+}
+async function refreshDetails(rerender) {
+  const want = new Set(); // details on screen: steps with leftover processes, the selected step
+  for (const s of S.trace?.spans || []) if (s.os.orphans) want.add(s.id);
+  if (S.sel) want.add(S.sel);
+  let got = false;
+  for (const id of want) {
+    const s = spanById(id);
+    if (!s) continue;
+    const c = S.detail.get(id);
+    if (c && s.end_ms !== null && !s.os.alive && c._v === S.version) continue;
+    const d = await request('remora.span', { session: S.traceId, span: id }).catch(() => null);
+    if (d) { d._v = S.version; S.detail.set(id, d); got = true; }
+  }
+  if (rerender && got) render();
+}
+async function ensureDetail(id) {
+  const s = spanById(id);
+  if (!s || s.kind !== 'tool' && s.kind !== 'model') return;
+  const c = S.detail.get(id);
+  if (c && s.end_ms !== null && c._v === S.version) return;
+  const d = await request('remora.span', { session: S.traceId, span: id }).catch(() => null);
+  if (d) { d._v = S.version; S.detail.set(id, d); }
+}
+
+// ---------------- model ----------------
+/** A prompt as a person would read it: harness tags removed, compaction summaries named. */
+function cleanPrompt(t) {
+  const raw = String(t || '');
+  if (/^This session is being continued from a previous conversation/.test(raw)) return 'Session continued after its context was summarized';
+  const x = raw.replace(/<(system-reminder|local-command-[\w-]+|command-[\w-]+|user-prompt-submit-hook)>[\s\S]*?<\/\1>/g, ' ').replace(/[ \t]+\n/g, '\n').trim();
+  return x || raw.trim() || 'Prompt';
+}
+function turns(t) {
+  const prompts = (t.prompts || []).slice().sort((a, b) => a.ts - b.ts);
+  const list = prompts.length ? prompts.map((p, i) => ({ i: i + 1, ts: p.ts, text: cleanPrompt(p.text), spans: [] })) : [{ i: 1, ts: t.spans[0]?.start_ms ?? t.now_ms, text: 'Session', spans: [] }];
+  const byId = new Map(t.spans.map((s) => [s.id, s]));
+  const top = (s) => { let x = s, g = 0; while (x.parent && byId.has(x.parent) && g++ < 8) x = byId.get(x.parent); return x; };
+  for (const s of t.spans) {
+    const a = top(s).start_ms;
+    let k = 0;
+    while (k + 1 < list.length && list[k + 1].ts <= a + 1) k++;
+    list[k].spans.push(s);
+  }
+  for (const tn of list) {
+    tn.start = tn.spans.length ? Math.min(...tn.spans.map((s) => s.start_ms)) : tn.ts; // first step, not the prompt
+    tn.end = Math.max(tn.start + 1000, ...tn.spans.map((s) => s.end_ms ?? t.now_ms));
+    tn.errors = tn.spans.filter((s) => s.is_error).length;
+    tn.tools = tn.spans.filter((s) => s.kind === 'tool').length;
+    tn.running = tn.spans.some((s) => s.end_ms === null);
+  }
+  return list.filter((tn) => tn.spans.length || prompts.length);
+}
+function procOrder(procs) {
+  const byPid = new Map(procs.map((p) => [p.pid, p])), kids = new Map(), roots = [];
+  for (const p of procs) { const par = byPid.get(p.ppid); if (par && par !== p && par.create_ms <= p.create_ms) push(kids, par.pid, p); else roots.push(p); }
+  roots.sort((a, b) => a.create_ms - b.create_ms);
+  const out = [];
+  const walk = (p, d) => { out.push({ p, d: Math.min(d, 6) }); (kids.get(p.pid) || []).forEach((c) => walk(c, d + 1)); };
+  roots.forEach((r) => walk(r, 0));
+  return out;
+}
+/** The time axis behind one turn's timing bars, with idle stretches (over a minute with nothing
+ *  running) folded out, so waiting for the person does not squash the work into a sliver. */
+function foldScale(spans, now) {
+  const iv = spans.map((s) => [s.start_ms, s.end_ms ?? now]).sort((a, b) => a[0] - b[0]), blocks = [];
+  for (const [a, b] of iv) { const last = blocks[blocks.length - 1]; if (last && a <= last[1] + 60000) last[1] = Math.max(last[1], b); else blocks.push([a, b]); }
+  if (!blocks.length) blocks.push([now - 1000, now]);
+  let x = 0;
+  const seg = blocks.map(([a, b]) => { const s = { a, b, x0: x }; x += Math.max(b - a, 1); return s; });
+  const total = Math.max(1000, x);
+  const pct = (ms) => {
+    let s = seg[0];
+    for (const q of seg) { if (ms >= q.a) s = q; else break; }
+    return Math.max(0, Math.min(100, (s.x0 + Math.min(Math.max(ms - s.a, 0), s.b - s.a)) / total * 100));
+  };
+  return { pct };
+}
+const rootOrphans = (procs) => procs.filter((p) => p.alive && p.orphan && !procs.some((q) => q.pid === p.ppid && q.alive && q.orphan));
+function matches(s) {
+  const f = S.filter, now = S.trace.now_ms;
+  if (f === 'errors' && !s.is_error) return false;
+  if (f === 'slow' && !((s.end_ms ?? now) - s.start_ms > 5000)) return false;
+  if (f === 'os' && !(s.os.procs || s.os.files || s.os.orphans)) return false;
+  if (S.q) { const q = S.q.toLowerCase(); if (!`${s.name} ${s.label} ${s.preview || ''}`.toLowerCase().includes(q)) return false; }
+  return true;
+}
+
+// ---------------- step text ----------------
+const host = (u) => String(u || '').replace(/^\w+:\/\//, '').split('/')[0];
+const TRUNC = /^(…|\.\.\.)\s*\[\d+ more bytes\]$/;
+function tailLines(t, n) {
+  const lines = String(t || '').split('\n').filter((l) => l.trim());
+  if (lines.length && TRUNC.test(lines[lines.length - 1].trim())) { lines.pop(); return lines.slice(0, n).join('\n') + (lines.length > n ? '\n…' : ''); }
+  return lines.slice(-n).join('\n');
+}
+const modelHasText = (s) => s.kind === 'model' && (!!String(s.preview || '').trim() || (!!String(s.label || '').trim() && !/^→/.test(s.label)));
+const shown = (s) => s.kind === 'tool' || modelHasText(s);
+function modelText(s) {
+  const p = String(s.preview || '').trim().split('\n').find((l) => l.trim());
+  if (p) return p.trim();
+  if (s.label && !/^→/.test(s.label)) return s.label;
+  return s.end_ms === null ? 'Thinking' : 'Model';
+}
+function splitPath(p) {
+  const cwd = String(S.trace?.session.cwd || '').replace(/\\/g, '/').replace(/\/$/, '');
+  let x = String(p || '').replace(/\\/g, '/');
+  if (cwd && x.toLowerCase().startsWith(`${cwd.toLowerCase()}/`)) x = x.slice(cwd.length + 1);
+  const i = x.lastIndexOf('/');
+  return i < 0 ? [x, ''] : [x.slice(i + 1), x.slice(0, i + 1)];
+}
+function info(s) {
+  if (s.kind === 'model') return { g: 'msg', verb: '', target: modelText(s), model: true };
+  const n = s.name, lb = s.label || '';
+  if (/^(Bash|PowerShell|BashOutput|Monitor|KillShell)$/.test(n)) return { g: 'terminal', verb: 'Ran', target: lb || n, mono: true };
+  if (n === 'Read') { const [b, d] = splitPath(lb); return { g: 'eye', verb: 'Read', target: b, dir: d }; }
+  if (/^(Edit|MultiEdit|NotebookEdit)$/.test(n)) { const [b, d] = splitPath(lb); return { g: 'pencil', verb: 'Edited', target: b, dir: d }; }
+  if (n === 'Write') { const [b, d] = splitPath(lb); return { g: 'pencil', verb: 'Wrote', target: b, dir: d }; }
+  if (n === 'Grep') return { g: 'search', verb: 'Searched', target: lb, mono: true };
+  if (n === 'Glob') return { g: 'folder', verb: 'Listed', target: lb, mono: true };
+  if (/^(LSP|ToolSearch)$/.test(n)) return { g: 'search', verb: 'Looked up', target: lb };
+  if (n === 'WebSearch') return { g: 'globe', verb: 'Searched the web', target: lb };
+  if (n === 'WebFetch') return { g: 'globe', verb: 'Fetched', target: host(lb) };
+  if (/^(Agent|Task)$/.test(n)) return { g: 'bot', verb: 'Subagent', target: lb };
+  if (n === 'TodoWrite') return { g: 'todo', verb: 'Updated todos', target: '' };
+  const m = n.match(/^mcp__(.+?)__(.+)$/);
+  if (m) return { g: 'plug', verb: `${m[1]} · ${m[2]}`, target: lb };
+  return { g: 'wrench', verb: n, target: lb };
+}
+function stepText(s, i = info(s)) {
+  if (i.model) return `<span class="mtx">${esc(i.target)}</span>`;
+  return `${i.verb ? `<span class="vb">${esc(i.verb)}</span> ` : ''}<span class="tg${i.mono ? ' mono' : ''}">${esc(i.target)}</span>${i.dir ? ` <span class="dir">${esc(i.dir)}</span>` : ''}`;
+}
+const titleOf = (s) => (s.kind === 'model' ? modelText(s) : `${s.name}: ${s.label || ''}`);
+function glyph(s, i = info(s), size = 14) {
+  if (s.end_ms === null) return `<span class="gl">${spin(size)}</span>`;
+  return `<span class="gl${s.is_error ? ' ge' : ''}">${ico(i.g, size)}</span>`;
+}
+const elapsed = (s) => (s.end_ms ?? S.trace.now_ms) - s.start_ms;
+const durHtml = (s) => `<span class="du num${s.is_error ? ' tx-e' : ''}">${dur(elapsed(s))}</span>`;
+function metricHtml(s) {
+  if (s.kind !== 'tool') return s.tokens_out ? `<span class="mt num">${num(s.tokens_out)} tok</span>` : '';
+  const o = s.os;
+  const c = [[o.procs / 3, `${o.procs} procs`], [o.peak_ram / (200 * 1048576), bytes(o.peak_ram)], [o.files / 3, `${num(o.files)} files`]];
+  let best = null, sc = 1;
+  for (const [v, l] of c) if (v >= sc) { sc = v; best = l; }
+  return best ? `<span class="mt num">${best}</span>` : '';
+}
+const exitText = (c) => (c == null ? 'exited' : `exit ${c > 0x7fffffff ? `0x${(c >>> 0).toString(16).toUpperCase()}` : c}`);
+function procStatus(p) {
+  if (p.alive && p.orphan) return { txt: 'still running', cls: 'tx-w' };
+  if (p.alive) return { txt: 'running', cls: 't2' };
+  if (p.exit_code === 0) return { txt: 'exit 0', cls: 't3' };
+  if (p.exit_code == null) return { txt: 'exited', cls: 't3' };
+  return { txt: exitText(p.exit_code), cls: 'tx-e' };
+}
+
+// ---------------- pieces ----------------
+function statusLine(t) {
+  const st = t.stats, x = [];
+  if (st.errors) x.push(`<button class="st" data-a="filter" data-v="errors"><i class="dot de"></i>${num(st.errors)} failed</button>`);
+  if (st.orphans) x.push(`<button class="st" data-a="filter" data-v="os"><i class="dot dw"></i>${num(st.orphans)} still running</button>`);
+  return x.length ? `<div class="stl">${x.join('')}</div>` : '';
+}
+function resLine(t) {
+  const st = t.stats;
+  const r = [['CPU', dur(st.tool_cpu_ms)], ['Peak', bytes(st.peak_ram)], ['Procs', num(st.procs)], ['Files', num(st.files)], ['Tokens', num(st.tokens_in + st.tokens_out)]];
+  return `<div class="res">${r.map(([k, v]) => `<span><em>${k}</em>${v}</span>`).join('')}</div>`;
+}
+function turnHead(tn, lastI) {
+  const live = tn.running && tn.i === lastI && S.trace.session.live;
+  const m = [`Turn ${tn.i}`, `${tn.tools} call${tn.tools === 1 ? '' : 's'}`];
+  if (tn.errors) m.push(`<span class="tx-e">${tn.errors} failed</span>`);
+  if (live) m.push(`<span class="wk">${spin(12)}Working</span>`);
+  return `<div class="th" data-a="turn" data-turn="${tn.i}"><span class="tw">${ico('down')}</span><div class="thc"><div class="tp">${esc(tn.text)}</div><div class="tm">${m.join('<span>·</span>')}</div></div><span class="td">${dur(tn.end - tn.start)}</span></div>`;
+}
+function kv(rows) { return `<dl class="kv">${rows.filter(Boolean).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join('')}</dl>`; }
+function failBlock(s) {
+  const tail = tailLines(s.preview, 3);
+  return `<div class="blk blk-e">${tail ? `<pre>${esc(tail)}</pre>` : ''}<div class="blk-act"><button class="btn xs outline" data-a="ask" data-id="${esc(s.id)}">Explain with AI</button><button class="btn xs ghost" data-a="out" data-id="${esc(s.id)}">Show output</button></div></div>`;
+}
+function killLine(p, s) {
+  const k = pkey(p), armed = S.confirm === k;
+  return `<div class="ol">${ico('alert')}<span class="mono">${esc(p.exe)}</span>${p.ports.length ? `<span class="mono tx-w">:${p.ports.join(' :')}</span>` : ''}<span class="num t2">${bytes(p.ram)}</span><span class="sp"></span><button class="btn xs kill${armed ? ' armed' : ''}" data-a="kill" data-pid="${p.pid}" data-c="${p.create_ms}" data-span="${esc(s?.id || '')}">${armed ? 'Confirm' : 'Kill'}</button></div>`;
+}
+function orphanBlock(s) {
+  const roots = rootOrphans(S.detail.get(s.id)?.procs || []);
+  if (!roots.length) return `<div class="blk blk-w"><div class="ol">${ico('alert')}<span class="ell">${s.os.orphans} process${s.os.orphans === 1 ? '' : 'es'} still running${s.os.ports.length ? ` <span class="mono tx-w">:${s.os.ports.join(' :')}</span>` : ''}</span></div></div>`;
+  return `<div class="blk blk-w">${roots.map((p) => killLine(p, s)).join('')}</div>`;
+}
+function procTable(procs, o = {}) {
+  const rows = procOrder(procs).map(({ p, d }) => {
+    const st = procStatus(p);
+    return `<div class="pt-r" style="--d:${d}"><span class="pn"><i class="ind"></i><span class="mono ell" title="${esc(p.cmdline)}">${esc(p.exe)}</span></span><span class="mono t3 pid">${p.pid}</span><span class="${st.cls} ell">${st.txt}</span><span class="num r t2">${dur(p.cpu_ms)}</span><span class="num r t2">${bytes(p.peak_ram)}</span></div>${o.cmd ? `<div class="pt-cmd ell" style="--d:${d}" title="${esc(p.cmdline)}">${esc(p.cmdline)}</div>` : ''}`;
+  }).join('');
+  return `<div class="pt"><div class="pt-h"><span>Process</span><span class="pid">PID</span><span>Status</span><span class="r">CPU</span><span class="r">Peak</span></div>${rows}</div>`;
+}
+function filesList(d, max = 200) {
+  if (!d) return '<p class="small t3">Loading…</p>';
+  if (!d.files.length) return '<p class="small t2">No file changes seen in the session folder.</p>';
+  const ops = { C: 'created', M: 'modified', D: 'deleted' };
+  return `<div class="files">${d.files.slice(0, max).map((f) => { const [b, dir] = splitPath(f.path); return `<div><span class="t3" style="width:56px;flex:none">${ops[f.op] || f.op}</span><span class="ell">${esc(b)} <span class="t3">${esc(dir)}</span></span></div>`; }).join('')}${d.files.length > max ? `<div class="t3">and ${d.files.length - max} more</div>` : ''}</div>`;
+}
+function explainHtml(s) {
+  const ex = S.explain.get(s.id), who = S.aiLabel;
+  if (ex?.loading) return `<div class="ex-run">${spin()}<span>${esc(who)} is reading the call… <span class="num" data-elapsed="${ex.started}">${Math.round((Date.now() - ex.started) / 1000)} s</span></span></div>`;
+  if (ex?.text) return `<div class="ex-meta"><span>${esc(ex.agent || who)} · ${ex.took} s</span><span>·</span><button class="lnk" data-a="explain" data-id="${esc(s.id)}">Ask again</button></div><div class="md">${md(ex.text)}</div>`;
+  let h = '';
+  if (ex?.error) h += `<div class="blk blk-e" style="margin:0 0 8px"><div class="blk-msg">${esc(ex.error)}</div></div>`;
+  h += `<p class="ex-idle">Runs ${esc(who)} headless on this call's input, output, processes and files. Sends nothing else.</p>`;
+  h += `<button class="btn pri" data-a="explain" data-id="${esc(s.id)}">${ex?.error ? 'Try again' : 'Explain with AI'}</button>`;
+  h += `<p class="ex-foot">Agent: ${esc(who)}. Change it in Settings → Agent Inspector.</p>`;
+  return h;
+}
+
+// ---------------- inspector ----------------
+function stepDetail(s) {
+  const d = S.detail.get(s.id), i = info(s), now = S.trace.now_ms, procs = d?.procs || [];
+  const tabs = [['summary', 'Summary'], ['input', 'Input'], ['output', s.kind === 'model' ? 'Response' : 'Output']];
+  if (s.kind === 'tool') tabs.push(['procs', 'Processes', procs.length || s.os.procs], ['files', 'Files', s.os.files], ['explain', 'Explain']);
+  if (!tabs.some(([v]) => v === S.tab)) S.tab = 'summary';
+  const badge = s.end_ms === null ? `<span class="badge b-run">${spin(12)}Running</span>` : s.is_error ? '<span class="badge b-e">Failed</span>' : '';
+  let body = '';
+  if (S.tab === 'summary') {
+    const rows = [['Status', s.end_ms === null ? 'Running' : s.is_error ? '<span class="tx-e">Failed</span>' : 'Done'], ['Duration', dur(elapsed(s))], ['Started', `${clock(s.start_ms)} <span class="t3">${ago(s.start_ms, now)}</span>`]];
+    if (s.kind === 'model') rows.push(['Model', esc(s.name)], ['Input tokens', num(s.tokens_in)], ['Output tokens', num(s.tokens_out)]);
+    else {
+      const root = procOrder(procs)[0]?.p;
+      if (root && !root.alive) rows.push(['Exit code', `<span class="${root.exit_code ? 'tx-e' : ''}">${exitText(root.exit_code).replace('exit ', '')}</span>`]);
+      if (s.os.procs) rows.push(['Processes', num(s.os.procs)], ['CPU time', dur(s.os.cpu_ms)], ['Peak memory', bytes(s.os.peak_ram)], ['Disk read', bytes(s.os.io_read)], ['Disk written', bytes(s.os.io_write)]);
+      else rows.push(['Processes', '<span class="t2">None started</span>']);
+      if (s.os.files) rows.push(['Files', num(s.os.files)]);
+      if (s.os.ports.length) rows.push(['Ports', `<span class="mono tx-w">:${s.os.ports.join(' :')}</span>`]);
+    }
+    body += kv(rows);
+    if (s.is_error && (d?.span.output || s.preview)) body += `<div class="sec">Error</div><pre class="code">${esc(tailLines(d?.span.output || s.preview, 12))}</pre>`;
+    if (s.os.orphans) body += `<div class="sec">Still running</div>${orphanBlock(s)}`;
+    if (procs.length) body += `<div class="sec">Process tree</div>${procTable(procs)}`;
+    if (s.kind === 'model' && (d?.span.output || s.preview)) body += `<div class="sec">Response</div><div class="md">${md(d?.span.output || s.preview)}</div>`;
+  } else if (S.tab === 'input') body = d?.span.input ? `<pre class="code">${fmtJson(d.span.input)}</pre>` : `<p class="small t3">${d ? 'No input recorded.' : 'Loading…'}</p>`;
+  else if (S.tab === 'output') body = d?.span.output ? `<pre class="code">${esc(d.span.output)}</pre>` : `<p class="small t3">${!d ? 'Loading…' : s.end_ms === null ? 'Waiting for the result…' : 'No output.'}</p>`;
+  else if (S.tab === 'procs') body = procs.length ? procTable(procs, { cmd: true }) : `<p class="small t3">${d ? 'No processes.' : 'Loading…'}</p>`;
+  else if (S.tab === 'files') body = filesList(d);
+  else if (S.tab === 'explain') body = explainHtml(s);
+  const nav = `<button class="ib" data-a="prev" aria-label="Previous step" title="Previous (k)">${ico('up', 16)}</button><button class="ib" data-a="next" aria-label="Next step" title="Next (j)">${ico('down', 16)}</button>`;
+  const sub = s.kind === 'model' ? s.name : s.label || '';
+  return `<div class="dk-h"><button class="ib back" data-a="close" aria-label="Back" title="Back (Esc)">${ico('left', 16)}</button><span class="gl${s.is_error ? ' ge' : ''}">${ico(i.g, 16)}</span>
+    <div class="dk-t"><div class="dk-title"><span class="ell">${esc(s.kind === 'model' ? 'Model response' : s.name)}</span>${badge}</div><div class="dk-sub${s.kind === 'tool' ? ' mono' : ''}" title="${esc(sub)}">${esc(sub)}</div></div>
+    <div class="dk-nav">${nav}<button class="ib close" data-a="close" aria-label="Close" title="Close (Esc)">${ico('x', 16)}</button></div></div>
+    <div class="dk-tabs" role="tablist">${tabs.map(([v, l, n]) => `<button role="tab" aria-selected="${S.tab === v}" class="${S.tab === v ? 'on' : ''}" data-a="tab" data-v="${v}">${l}${n ? `<i>${num(n)}</i>` : ''}${v === 'explain' && S.tab !== 'explain' && S.explain.get(s.id)?.text ? '<span class="dot dk"></span>' : ''}</button>`).join('')}</div>
+    <div class="dk-b" data-key="${esc(s.id)}:${S.tab}">${body}</div>`;
+}
+
+// ---------------- the trace ----------------
+let CUR = null; // the folded time scale of the turn whose rows are being drawn (for timing bars)
+function tbar(s) {
+  if (!CUR) return '';
+  const l = CUR.pct(s.start_ms), r = CUR.pct(s.end_ms ?? S.trace.now_ms);
+  return `<span class="tb"><i class="${s.is_error ? 'be' : ''}" style="left:${l.toFixed(2)}%;width:${Math.max(0, r - l).toFixed(2)}%"></i>${s.os.orphans ? `<i class="bt" style="left:${r.toFixed(2)}%;width:${(100 - r).toFixed(2)}%"></i>` : ''}</span>`;
+}
+function aRow(s, kids, lvl) {
+  const i = info(s), ch = kids.get(s.id) || [], open = S.open.has(s.id);
+  const tw = ch.length ? `<span class="tw${open ? ' open' : ''}" data-a="twist" data-id="${esc(s.id)}">${ico('right')}</span>` : '<span class="tw"></span>';
+  let h = `<div class="row${S.sel === s.id ? ' sel' : ''}" data-a="sel" data-nav data-id="${esc(s.id)}"${lvl ? ` style="--lvl:${lvl}"` : ''} title="${esc(titleOf(s))}">${tw}${glyph(s, i)}<span class="tx">${stepText(s, i)}</span>${metricHtml(s)}${tbar(s)}${s.is_error ? '<span class="fw">failed</span>' : ''}${durHtml(s)}</div>`;
+  const wrap = (x) => (lvl ? x.replace('class="blk', `style="--lvl:${lvl}" class="blk`) : x);
+  if (s.is_error) h += wrap(failBlock(s));
+  if (s.os.orphans) h += wrap(orphanBlock(s));
+  if (ch.length && open) h += `<div class="nest" style="--lvl:${lvl + 1}">${ch.map((c) => aRow(c, kids, lvl + 1)).join('')}</div>`;
+  return h;
+}
+function stripHtml(t) {
+  // One 2 px tick per step (or per bucket of steps when there are more steps than room), the
+  // most important step of a bucket winning: selected, then failed, then left running.
+  const list = t.spans.filter(shown).sort((a, b) => a.start_ms - b.start_ms), n = list.length;
+  S.stripIds = [];
+  if (n < 2) return '';
+  const W = Math.max(200, ($('sum')?.clientWidth || 400) - 24), B = Math.min(n, Math.floor(W / 3));
+  const rank = (s) => (S.sel === s.id ? 3 : s.is_error ? 2 : s.os.orphans ? 1 : 0);
+  let h = '';
+  for (let b = 0; b < B; b++) {
+    const from = Math.floor(b * n / B), to = Math.max(from + 1, Math.floor((b + 1) * n / B));
+    let best = list[from];
+    for (let k = from; k < to; k++) if (rank(list[k]) > rank(best)) best = list[k];
+    S.stripIds.push(best.id);
+    const c = ['', 'sw', 'se', 'ss'][rank(best)];
+    h += `<i${c ? ` class="${c}"` : ''} style="left:${(b / B * 100).toFixed(3)}%"></i>`;
+  }
+  return `<div class="strip" data-a="strip" role="img" aria-label="${n} steps in order; click one to jump to it">${h}</div>`;
+}
+function filterTabs(t) {
+  const sp = t.spans.filter(shown), now = t.now_ms;
+  const n = { all: sp.length, errors: sp.filter((s) => s.is_error).length, slow: sp.filter((s) => (s.end_ms ?? now) - s.start_ms > 5000).length, os: sp.filter((s) => s.os.procs || s.os.files || s.os.orphans).length };
+  const names = { all: 'All', errors: 'Failed', slow: 'Slow', os: 'Processes' };
+  return Object.keys(names).map((k) => `<button class="ftab${S.filter === k ? ' on' : ''}" data-a="filter" data-v="${k}">${names[k]}<i class="${k === 'errors' && n.errors ? 'tx-e' : ''}">${num(n[k])}</i></button>`).join('');
+}
+function renderTrace() {
+  const t = S.trace;
+  $('sum').innerHTML = statusLine(t) + resLine(t) + stripHtml(t);
+  $('ftabs').innerHTML = filterTabs(t);
+  const ts = turns(t), lastI = ts.length ? ts[ts.length - 1].i : 0;
+  let html = '';
+  for (const tn of ts.slice().reverse()) {
+    const vis = tn.spans.filter((s) => shown(s) && matches(s));
+    if (!vis.length && (S.filter !== 'all' || S.q)) continue;
+    const ids = new Set(vis.map((s) => s.id)), kids = new Map(), roots = [];
+    for (const s of vis) { if (s.parent && ids.has(s.parent)) push(kids, s.parent, s); else roots.push(s); }
+    const shut = S.shut.has(tn.i);
+    CUR = foldScale(vis, t.now_ms);
+    html += `<section class="turn${shut ? ' shut' : ''}" id="turn-${tn.i}">${turnHead(tn, lastI)}${shut ? '' : `<div class="rows">${roots.map((s) => aRow(s, kids, 0)).join('') || '<div class="row t3"><span class="tw"></span>No steps yet</div>'}</div>`}</section>`;
+  }
+  CUR = null;
+  $('list').innerHTML = html || `<div class="rows"><div class="row t2"><span class="tw"></span>No steps match.<span class="sp"></span><button class="btn xs ghost" data-a="clear">Clear filters</button></div></div>`;
+}
+
+// ---------------- render ----------------
+let themeSig = null;
+function applyTheme() {
+  const v = getComputedStyle(document.body).getPropertyValue('--orca-background').trim();
+  if (v === themeSig) return;
+  themeSig = v;
+  let light = false;
+  if (v) {
+    const p = document.createElement('i');
+    p.style.color = v; document.body.appendChild(p);
+    const m = getComputedStyle(p).color.match(/[\d.]+/g); p.remove();
+    if (m) light = 0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2] > 140;
+  }
+  RM.classList.toggle('light', light);
+}
+function blankHtml() {
+  if (S.status && !S.status.running) return `<div class="blank">${ico('plug', 20)}<b>The remora daemon isn't running</b><p>${esc(S.status.error || '')}${S.status.hint ? `<br>${esc(S.status.hint)}` : ''}</p><button class="btn pri" data-a="start">Start daemon</button></div>`;
+  if (S.err && !S.trace) return `<div class="blank">${ico('x', 20)}<b>Request failed</b><p>${esc(S.err)}</p><button class="btn outline" data-a="retry">Retry</button></div>`;
+  if (S.status && !S.sessions.length) return `<div class="blank">${ico('shell', 20)}<b>No agent sessions yet</b><p>Start Claude Code in a workspace and it appears here.</p></div>`;
+  return `<div class="blank"><div class="ex-run">${spin()}Connecting…</div></div>`;
+}
+function render() {
+  applyTheme();
+  renderHeader();
+  const blank = (S.status && !S.status.running) || !S.trace ? blankHtml() : '';
+  $('blank').innerHTML = blank;
+  $('trace').hidden = !!blank;
+  if (!blank) {
+    renderTrace();
+    RM.style.setProperty('--bar-h', `${$('bar').offsetHeight}px`); // turn headers stick below the toolbar
+  }
+  renderDock();
+}
+function renderHeader() {
+  const now = S.trace?.now_ms ?? Date.now(), sel = $('session');
+  const opts = [`<option value="${FOLLOW}">${esc(S.trace?.session.title || 'Follow the focused workspace')}</option>`]
+    .concat(S.sessions.map((s) => `<option value="${esc(s.id)}">${esc(s.title || s.cwd || s.id.slice(0, 8))} · ${s.live ? 'live' : ago(s.last_ms, now)}</option>`));
+  const sig = opts.join('');
+  if (sel.dataset.sig !== sig) { sel.innerHTML = sig; sel.dataset.sig = sig; }
+  sel.value = S.pick;
+  sel.title = S.trace?.session.title || '';
+  const t = S.trace, live = $('live');
+  live.classList.toggle('on', !!t?.session.live);
+  live.lastChild.textContent = t?.session.live ? 'Live' : 'Idle';
+  const m = [];
+  if (t?.session.branch) m.push(`<span class="hb">${ico('branch', 12)}<span class="ell">${esc(t.session.branch)}</span></span>`);
+  if (t) {
+    const first = t.spans[0]?.start_ms ?? t.now_ms, last = t.spans.reduce((x, s) => Math.max(x, s.end_ms ?? t.now_ms), first);
+    m.push(`<span class="num">${num(t.stats.tools)} calls</span>`, `<span class="num">${dur(last - first)}</span>`);
+  } else if (S.pick === FOLLOW) m.push('<span>Following the focused workspace</span>');
+  $('meta').innerHTML = m.join('<span class="t3">·</span>');
+  $('meta').title = t?.session.cwd || '';
+}
+function dockHtml() {
+  const s = S.sel && spanById(S.sel);
+  if (s) return stepDetail(s);
+  return '<div class="dk-empty"><span>Select a step to see its processes, files, input and output.</span><span><kbd>j</kbd> <kbd>k</kbd> move · <kbd>Esc</kbd> closes</span></div>';
+}
+function renderDock() {
+  const dock = $('dock');
+  RM.classList.toggle('has-dock', S.isTab && !!S.trace);
+  dock.classList.toggle('open', !S.isTab && S.dockOpen);
+  if (!S.trace) return;
+  if (!S.isTab && !S.dockOpen) return; // keep the old content while it slides out
+  const prev = dock.querySelector('.dk-b'), key = prev?.dataset.key, top = prev?.scrollTop || 0;
+  dock.innerHTML = dockHtml();
+  const nb = dock.querySelector('.dk-b');
+  if (nb && key && nb.dataset.key === key) nb.scrollTop = top;
+}
+
+// ---------------- interaction ----------------
+function toast(text) { const t = $('toast'); t.textContent = text; t.classList.add('show'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 3200); }
+async function selectStep(id) {
+  S.sel = id; S.dockOpen = true; S.confirm = null;
+  render();
+  await ensureDetail(id);
+  renderDock();
+}
+function closeDock() {
+  if (!S.dockOpen && !S.sel) return;
+  S.dockOpen = false;
+  if (S.isTab) { S.sel = null; render(); return; }
+  render();
+  setTimeout(() => { if (!S.dockOpen) { S.sel = null; render(); } }, 220); // after the slide-out
+}
+function stepNav(dir) {
+  const ids = [...document.querySelectorAll('#list [data-a="sel"]')].map((e) => e.dataset.id);
+  if (!ids.length) return;
+  const i = ids.indexOf(S.sel), n = ids[Math.max(0, Math.min(ids.length - 1, i < 0 ? 0 : i + dir))];
+  selectStep(n);
+  requestAnimationFrame(() => document.querySelector(`#list [data-id="${CSS.escape(n)}"]`)?.scrollIntoView({ block: 'nearest' }));
+}
+function stripClick(e, el) {
+  const ids = S.stripIds;
+  if (!ids.length) return;
+  const r = el.getBoundingClientRect();
+  const id = ids[Math.max(0, Math.min(ids.length - 1, Math.floor((e.clientX - r.left) / r.width * ids.length)))], s = spanById(id);
+  if (!s) return;
+  if (!matches(s)) { S.filter = 'all'; S.q = ''; const q = $('q'); if (q) q.value = ''; }
+  for (const tn of turns(S.trace)) if (tn.spans.includes(s)) S.shut.delete(tn.i);
+  if (s.parent) S.open.add(s.parent);
+  selectStep(id);
+  requestAnimationFrame(() => document.querySelector(`#list [data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'center' }));
+}
+// Orca refuses a plugin.request timeout above 120 s. The worker gives the agent the same 120 s,
+// and Orca cancels the handler (which stops the agent) if the request runs out first.
+const EXPLAIN_TIMEOUT_MS = 120000;
+function explainError(err) {
+  const code = err?.requestCode || err?.data?.requestCode || err?.code;
+  if (code === 'timeout') return `${S.aiLabel} didn't answer within 2 minutes. Try again.`;
+  return err?.message || String(err);
+}
+async function explain(id) {
+  if (!id || S.explain.get(id)?.loading) return;
+  const started = Date.now();
+  S.explain.set(id, { loading: true, started });
+  render();
+  try { const r = await request('remora.explain', { session: S.traceId, span: id }, EXPLAIN_TIMEOUT_MS); S.explain.set(id, { text: r.markdown, agent: r.agent, took: Math.round((Date.now() - started) / 1000) }); }
+  catch (err) { S.explain.set(id, { error: explainError(err) }); }
+  render();
+}
+async function kill(el) {
+  const key = `${el.dataset.pid}:${el.dataset.c}`;
+  if (S.confirm !== key) {
+    S.confirm = key; render();
+    setTimeout(() => { if (S.confirm === key) { S.confirm = null; render(); } }, 4000);
+    return;
+  }
+  S.confirm = null;
+  try { const r = await request('remora.kill', { pid: +el.dataset.pid, createMs: +el.dataset.c }); toast(`Stopped ${r.killed.length} process${r.killed.length === 1 ? '' : 'es'}`); }
+  catch (err) { toast(err.message || String(err)); }
+  if (el.dataset.span) S.detail.delete(el.dataset.span);
+  S.needFull = true; // the killed processes may belong to a step outside the newest window
+  refresh();
+}
+document.addEventListener('click', async (e) => {
+  const el = e.target.closest('[data-a]');
+  if (!el) return;
+  const a = el.dataset.a, id = el.dataset.id;
+  if (a === 'opentab') { try { await request('remora.openTab', undefined, 15000); } catch (err) { toast(err.message || String(err)); } return; }
+  if (a === 'start') { S.status = null; return refresh(true); }
+  if (a === 'retry') { S.err = null; return refresh(); }
+  if (a === 'filter') { S.filter = el.classList.contains('st') && S.filter === el.dataset.v ? 'all' : el.dataset.v; save(); return render(); }
+  if (a === 'clear') { S.filter = 'all'; S.q = ''; const q = $('q'); if (q) q.value = ''; save(); return render(); }
+  if (a === 'turn') { toggle(S.shut, +el.dataset.turn); return render(); }
+  if (a === 'twist') { e.stopPropagation(); toggle(S.open, id); return render(); }
+  if (a === 'sel') return selectStep(id);
+  if (a === 'strip') return stripClick(e, el);
+  if (a === 'tab') { S.tab = el.dataset.v; return renderDock(); }
+  if (a === 'close') return closeDock();
+  if (a === 'prev') return stepNav(-1);
+  if (a === 'next') return stepNav(1);
+  if (a === 'kill') { e.stopPropagation(); return kill(el); }
+  if (a === 'explain') return explain(id || S.sel);
+  if (a === 'ask' || a === 'out') { // from a failure block: open the step on Explain or Output
+    e.stopPropagation();
+    S.tab = a === 'ask' ? 'explain' : 'output';
+    await selectStep(id);
+    if (a === 'ask') explain(id);
+  }
+});
+$('session').addEventListener('change', (e) => { S.pick = e.target.value; save(); S.traceId = null; refresh(); });
+$('q').addEventListener('input', (e) => { S.q = e.target.value.trim(); render(); });
+document.addEventListener('keydown', (e) => {
+  const tg = e.target;
+  if (tg.closest && tg.closest('input, select, textarea, [contenteditable]')) { if (e.key === 'Escape') tg.blur(); return; }
+  if (e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.key === '/' && $('q')) { e.preventDefault(); $('q').focus(); return; }
+  if (e.key === 'j' || e.key === 'k') { stepNav(e.key === 'j' ? 1 : -1); return; }
+  if (e.key === 'Escape') closeDock();
+});
+setInterval(() => document.querySelectorAll('[data-elapsed]').forEach((x) => { x.textContent = `${Math.round((Date.now() - +x.dataset.elapsed) / 1000)} s`; }), 1000);
+
+// ---------------- start ----------------
+// The same page is the sidebar panel and the custom editor behind Agent Inspector's tab. Panels
+// also carry `orca.document`, but only an editor gets a document back from it.
+if (LIVE && window.orca.document) {
+  Promise.resolve().then(() => window.orca.document.get())
+    .then((d) => { if (d && d.content) { RM.classList.add('tab'); S.isTab = true; render(); } })
+    .catch(() => {});
+}
+if (!LIVE) {
+  document.body.classList.add('demo');
+  try { if (new URLSearchParams(location.search).get('layout') === 'tab') { RM.classList.add('tab'); S.isTab = true; } } catch {}
+}
+async function refreshFocus() {
+  if (!LIVE) return;
+  try { const r = await window.orca.host.call('agents.list', {}); S.focused = r.agents.map((x) => x.sessionId).filter(Boolean); } catch {}
+}
+if (LIVE) {
+  try { window.orca.on('workspace.changed', () => refreshFocus().then(() => refresh())); } catch {}
+  try { window.orca.on('agent.status.changed', () => refreshFocus()); } catch {}
+  request('remora.explain.info').then((r) => { S.aiLabel = r.label; }).catch(() => {});
+}
+render();
+refreshFocus().then(() => refresh());
+setInterval(() => refresh(), 1500);
+
+// ---------------- demo data (outside Orca) ----------------
+function demo(name, input) {
+  const Dm = demo.data || (demo.data = makeDemo());
+  switch (name) {
+    case 'remora.status': return Dm.status;
+    case 'remora.sessions': return Dm.sessions;
+    case 'remora.trace': return input.since === Dm.trace.version ? { unchanged: true, version: Dm.trace.version } : { unchanged: false, ...Dm.trace };
+    case 'remora.span': return Dm.details[input.span] || { span: Dm.trace.spans.find((s) => s.id === input.span), procs: [], files: [], file_groups: [] };
+    case 'remora.kill': { const det = Object.values(Dm.details).find((x) => x.procs.some((p) => p.pid === input.pid)); const killed = det ? det.procs.filter((p) => p.alive && p.orphan).map((p) => { p.alive = false; p.orphan = false; p.exited_ms = Dm.trace.now_ms; p.exit_code = 1; return p.pid; }) : []; const s = det && Dm.trace.spans.find((x) => x.id === det.span.id); if (s) { s.os.orphans = 0; s.os.alive = 0; s.os.ports = []; } Dm.trace.stats.orphans = 0; Dm.trace.version++; return { killed, errors: [] }; }
+    case 'remora.explain.info': return { agent: 'claude', label: 'Claude Code' };
+    case 'remora.explain': return new Promise((r) => setTimeout(() => r({ agent: 'Claude Code', markdown: '- **What happened:** `npm test` ran Jest with 4 workers; 2 of 148 tests failed in `session.test.ts`.\n- **Why:** the refresh check fires **at** expiry, but the test expects a refresh **30 s before** it, an off-by-one in the window.\n- **Resources:** heavy but normal for Jest: 41 s CPU across workers, 2.1 GB peak, 302 coverage files.\n- **Fix:** compare `expiresAt - now <= 30_000`, then re-run just this file with `npx jest session.test.ts`.' }), 2400));
+    default: return null;
+  }
+}
+function makeDemo() {
+  const T = Date.now() - 172000;
+  const os = (o) => ({ procs: 0, cpu_ms: 0, peak_ram: 0, io_read: 0, io_write: 0, alive: 0, orphans: 0, ports: [], files: 0, ...o });
+  const sp = [];
+  const add = (id, kind, name, label, a, b, x = {}) => sp.push({ id, kind, name, label, start_ms: T + a * 1000, end_ms: b === null ? null : T + b * 1000, is_error: false, parent: null, agent: null, tokens_in: 0, tokens_out: 0, preview: '', ...x, os: os(x.os) });
+  add('m1', 'model', 'claude-opus-5-5', 'Let me look at the session code first.', 0, 3.2, { tokens_in: 4100, tokens_out: 312, preview: 'Let me look at how the session refresh works first.' });
+  add('t1', 'tool', 'Read', 'C:\\code\\acme-web\\src\\auth\\session.ts', 3.3, 3.4);
+  add('t2', 'tool', 'Grep', 'refreshToken', 3.5, 3.9, { os: { procs: 1, cpu_ms: 30, peak_ram: 23e6 } });
+  add('m2', 'model', 'claude-opus-5-5', '→ Agent', 4.0, 7.1, { tokens_in: 5000, tokens_out: 640 });
+  add('t3', 'tool', 'Agent', 'Research token expiry semantics', 7.2, 41);
+  add('a1', 'model', 'claude-sonnet-5-5', '→ WebSearch', 7.5, 10, { parent: 't3', agent: 'a6c3', tokens_in: 2100, tokens_out: 90 });
+  add('a2', 'tool', 'WebSearch', 'OAuth refresh token expiry best practice', 10.1, 14.9, { parent: 't3', agent: 'a6c3' });
+  add('a3', 'tool', 'WebFetch', 'https://datatracker.ietf.org/doc/html/rfc6749', 15, 22.4, { parent: 't3', agent: 'a6c3' });
+  add('a4', 'model', 'claude-sonnet-5-5', 'Refresh a little before expiry, not at it.', 22.5, 40.5, { parent: 't3', agent: 'a6c3', tokens_in: 9800, tokens_out: 1200, preview: 'Refresh a little before expiry, not at it: RFC 6749 leaves the margin to the client.' });
+  add('m3', 'model', 'claude-opus-5-5', 'Applying the fix and running the tests.', 41.2, 45, { tokens_in: 7200, tokens_out: 380, preview: 'The subagent confirms it. Applying the fix and running the tests.' });
+  add('t4', 'tool', 'Edit', 'C:\\code\\acme-web\\src\\auth\\session.ts', 45.1, 45.3, { os: { files: 1 } });
+  add('t5', 'tool', 'Bash', 'npm test', 45.5, 69.9, { is_error: true, preview: 'FAIL src/auth/session.test.ts\n  ✕ refreshes 30s before expiry (12 ms)\nTests: 2 failed, 146 passed, 148 total', os: { procs: 7, cpu_ms: 41300, peak_ram: 2254857830, io_read: 325058560, io_write: 18874368, files: 302 } });
+  add('m4', 'model', 'claude-opus-5-5', 'Off-by-one in the expiry window.', 70, 73, { tokens_in: 9100, tokens_out: 410, preview: 'The check refreshes at expiry instead of 30 s before it. Fixing the comparison.' });
+  add('t6', 'tool', 'Edit', 'C:\\code\\acme-web\\src\\auth\\session.ts', 73.1, 73.2, { os: { files: 1 } });
+  add('t7', 'tool', 'Bash', 'npm test', 73.4, 90.1, { preview: 'Tests: 148 passed, 148 total', os: { procs: 7, cpu_ms: 27000, peak_ram: 1717986918, io_read: 190e6, io_write: 15e6, files: 290 } });
+  add('t8', 'tool', 'Bash', 'npm run dev &', 90.3, 91.1, { preview: 'VITE v6 ready in 412 ms → http://localhost:5173/', os: { procs: 3, cpu_ms: 2100, peak_ram: 398458880, alive: 2, orphans: 2, ports: [5173] } });
+  add('m5', 'model', 'claude-opus-5-5', 'Fixed. Tests pass and the dev server is up.', 91.3, 95, { tokens_in: 9900, tokens_out: 220, preview: 'Fixed: the token now refreshes 30 s before expiry. All 148 tests pass and the dev server is running on :5173.' });
+  add('m6', 'model', 'claude-opus-5-5', 'Checking what holds the port.', 150, 152.4, { tokens_in: 10400, tokens_out: 120, preview: 'Checking what holds the port.' });
+  add('t9', 'tool', 'PowerShell', 'Get-NetTCPConnection -LocalPort 5173', 152.5, 153.6, { os: { procs: 1, cpu_ms: 420, peak_ram: 88e6 } });
+  add('m7', 'model', 'claude-opus-5-5', '', 153.8, null, { tokens_in: 10900, tokens_out: 40 });
+  const now = T + 172000;
+  const Pr = (pid, ppid, a, b, exe, x = {}) => ({ pid, ppid, create_ms: T + a * 1000, exe, cmdline: x.cmd || exe, span: null, hook: false, alive: b === null, exited_ms: b === null ? null : T + b * 1000, exit_code: b === null ? null : x.code ?? 0, cpu_ms: x.cpu || 0, ram: x.ram || 0, peak_ram: x.peak || 0, io_read: 0, io_write: x.w || 0, ports: x.ports || [], orphan: !!x.orphan });
+  const files = (n, dir) => Array.from({ length: Math.min(n, 40) }, (_, i) => ({ path: `C:\\code\\acme-web\\${dir}\\${['index', 'session', 'lcov', 'base', 'prettify', 'sorter'][i % 6]}-${i}.${dir === 'coverage' ? 'html' : 'json'}`, op: i % 9 ? 'C' : 'M', ts: now - 100000 }));
+  const det = (id, procs, f = [], groups = []) => { const s = sp.find((x) => x.id === id); return { span: { ...s, input: JSON.stringify({ command: s.label, description: 'Run it' }, null, 2), output: s.preview || '(no output)' }, procs, files: f, file_groups: groups }; };
+  const details = {
+    t5: det('t5', [Pr(14020, 6048, 45.6, 69.9, 'cmd.exe', { cmd: 'cmd.exe /d /s /c "npm test"', peak: 9e6 }), Pr(14388, 14020, 45.7, 69.8, 'node.exe', { cmd: 'node npm-cli.js test', cpu: 900, peak: 120e6 }), Pr(14402, 14388, 46.2, 69.7, 'node.exe', { cmd: 'node node_modules/jest/bin/jest.js --coverage', cpu: 6200, peak: 1450e6, code: 1, w: 18e6 }), Pr(14431, 14402, 47, 69.2, 'node.exe', { cmd: 'jest-worker processChild.js #1', cpu: 8800, peak: 610e6 }), Pr(14432, 14402, 47, 69.3, 'node.exe', { cmd: 'jest-worker processChild.js #2', cpu: 8400, peak: 590e6 }), Pr(14433, 14402, 47.1, 69.1, 'node.exe', { cmd: 'jest-worker processChild.js #3', cpu: 8600, peak: 600e6 }), Pr(14434, 14402, 47.1, 69.4, 'node.exe', { cmd: 'jest-worker processChild.js #4', cpu: 8400, peak: 580e6 })], files(302, 'coverage'), [{ dir: 'coverage/', count: 212 }, { dir: 'node_modules/.cache/', count: 90 }]),
+    t8: det('t8', [Pr(18230, 6048, 90.4, 91.1, 'cmd.exe', { cmd: 'cmd.exe /d /s /c "npm run dev"', peak: 9e6 }), Pr(18244, 18230, 90.6, null, 'node.exe', { cmd: 'node node_modules/vite/bin/vite.js --port 5173', cpu: 2000, ram: 380e6, peak: 398458880, ports: [5173], orphan: true }), Pr(18251, 18244, 90.9, null, 'esbuild.exe', { cmd: 'esbuild --service=0.24.0 --ping', cpu: 80, ram: 20e6, peak: 21e6, orphan: true })]),
+    t2: det('t2', [Pr(9120, 6048, 3.55, 3.85, 'rg.exe', { cmd: 'rg refreshToken --json src', cpu: 30, peak: 23e6 })]),
+    t9: det('t9', [Pr(20110, 6048, 152.6, 153.5, 'powershell.exe', { cmd: 'powershell -NoProfile -Command Get-NetTCPConnection -LocalPort 5173', cpu: 420, peak: 88e6 })]),
+  };
+  details.t4 = det('t4', [], [{ path: 'C:\\code\\acme-web\\src\\auth\\session.ts', op: 'M', ts: now - 120000 }], [{ dir: 'src/', count: 1 }]);
+  return {
+    status: { running: true, version: '0.1.0', pid: 4100, agents: 1, trackedProcs: 21, watched: 1 },
+    sessions: [{ id: 'demo-1', project: 'C--repo', title: 'Fix auth token refresh', cwd: 'C:\\code\\acme-web', branch: 'feat/auth-refresh', last_ms: now, live: true, spans: sp.length, errors: 1, orphans: 2 }],
+    trace: {
+      version: 1, now_ms: now,
+      session: { id: 'demo-1', title: 'Fix auth token refresh', cwd: 'C:\\code\\acme-web', branch: 'feat/auth-refresh', model: 'claude-opus-5-5', live: true, agent_pid: 6048, cost_usd: 0.42 },
+      stats: { spans: sp.length, tools: sp.filter((s) => s.kind === 'tool').length, errors: 1, tokens_in: 96000, tokens_out: 3700, procs: 12, tool_cpu_ms: 70850, peak_ram: 2254857830, orphans: 2, files: 594, hidden: 0 },
+      spans: sp,
+      prompts: [{ ts: T - 400, text: 'The auth refresh test is failing, can you fix it?' }, { ts: T + 149000, text: 'Why is port 5173 still busy?' }],
+    },
+    details,
+  };
+}
+})();
+</script>
+</body>
+</html>

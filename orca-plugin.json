@@ -1,0 +1,83 @@
+{
+  "manifestVersion": 2,
+  "id": "agent-inspector",
+  "name": "Agent Inspector",
+  "version": "0.1.0",
+  "description": "See what your coding agent really did: a live trace of every step, with each tool call's process tree, CPU, memory, disk, files touched and processes left running. Windows only; runs on the free remora daemon.",
+  "repository": "https://github.com/huynhhuy1401/agent-inspector",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.291"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "agent-inspector",
+        "title": "Agent Inspector",
+        "icon": "activity",
+        "entry": "ui/panel.html",
+        "whenHidden": "keep"
+      }
+    ],
+    "settings": [
+      {
+        "key": "daemonPath",
+        "title": "remora executable",
+        "description": "Path to remora.exe, the daemon Agent Inspector reads from, or just \"remora\" when it is on PATH.",
+        "type": "string",
+        "default": "remora"
+      },
+      {
+        "key": "autoStart",
+        "title": "Start the remora daemon automatically",
+        "description": "Run `remora start` when the panel opens and the daemon is not running.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "explainAgent",
+        "title": "Agent for \"Explain with AI\"",
+        "description": "The coding-agent CLI that explains a tool call: claude (Claude Code), codex or gemini. It runs once, headless and without tools, using its own sign-in.",
+        "type": "string",
+        "default": "claude"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "agent-inspector-tab",
+        "title": "Agent Inspector",
+        "filenames": [
+          "Agent Inspector"
+        ],
+        "entry": "ui/panel.html",
+        "frame": "isolated"
+      }
+    ],
+    "commands": [
+      {
+        "id": "agent-inspector.openTab",
+        "title": "Agent Inspector: Open in tab"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    }
+  ]
+}

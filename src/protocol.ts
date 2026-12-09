@@ -1,0 +1,119 @@
+// The panel <-> worker contract. The worker relays most requests to the remora daemon over the
+// named pipe \\.\pipe\remora; these types mirror the daemon's JSON (daemon/src/state.rs views).
+export {}
+
+export type DaemonStatus =
+  | { running: true; version: string; pid: number; agents: number; trackedProcs: number; watched: number; started?: boolean }
+  | { running: false; error: string; hint: string }
+
+export type SessionRow = {
+  id: string
+  project: string
+  title: string | null
+  cwd: string | null
+  branch: string | null
+  last_ms: number
+  live: boolean
+  spans: number
+  errors: number
+  orphans: number
+}
+
+export type SpanOs = {
+  procs: number
+  cpu_ms: number
+  peak_ram: number
+  io_read: number
+  io_write: number
+  alive: number
+  orphans: number
+  ports: number[]
+  files: number
+}
+
+export type SpanRow = {
+  id: string
+  kind: 'model' | 'tool'
+  name: string
+  label: string
+  start_ms: number
+  end_ms: number | null
+  is_error: boolean
+  parent: string | null
+  agent: string | null
+  tokens_in: number
+  tokens_out: number
+  os: SpanOs
+}
+
+export type TraceStats = {
+  spans: number
+  tools: number
+  errors: number
+  tokens_in: number
+  tokens_out: number
+  procs: number
+  tool_cpu_ms: number
+  peak_ram: number
+  orphans: number
+  files: number
+  hidden: number
+}
+
+export type Trace = {
+  version: number
+  now_ms: number
+  session: { id: string; title: string | null; cwd: string | null; branch: string | null; model: string | null; live: boolean; agent_pid: number | null; cost_usd: number | null }
+  stats: TraceStats
+  spans: SpanRow[]
+}
+
+export type ProcRow = {
+  pid: number
+  ppid: number
+  create_ms: number
+  exe: string
+  cmdline: string
+  span: string | null
+  hook: boolean
+  alive: boolean
+  exited_ms: number | null
+  exit_code: number | null
+  cpu_ms: number
+  ram: number
+  peak_ram: number
+  io_read: number
+  io_write: number
+  ports: number[]
+  orphan: boolean
+}
+
+export type FileRow = { path: string; op: 'C' | 'M' | 'D'; ts: number; span?: string }
+
+export type SpanDetail = {
+  span: SpanRow & { input?: string; output?: string }
+  procs: ProcRow[]
+  files: FileRow[]
+  file_groups: { dir: string; count: number }[]
+}
+
+declare module 'orca' {
+  interface PluginRequests {
+    /** Is the daemon up? Starts it when `autoStart` is on and it is not. */
+    'remora.status': { input: { start?: boolean } | undefined; output: DaemonStatus }
+    'remora.sessions': { output: SessionRow[] }
+    /** `unchanged: true` when the session is still at `since`. */
+    'remora.trace': {
+      input: { session: string; since?: number; limit?: number; model?: boolean }
+      output: { unchanged: true; version: number } | ({ unchanged: false } & Trace)
+    }
+    'remora.span': { input: { session: string; span: string }; output: SpanDetail }
+    'remora.procs': { input: { session: string }; output: ProcRow[] }
+    'remora.files': { input: { session: string }; output: FileRow[] }
+    'remora.kill': { input: { pid: number; createMs: number }; output: { killed: number[]; errors: string[] } }
+    /** Asks the person's coding agent (headless, no tools) why a tool call failed or what it did. */
+    'remora.explain': { input: { session: string; span: string }; output: { markdown: string; agent: string } }
+    'remora.openTab': { output: { opened: true } }
+    'remora.explain.info': { output: { agent: 'claude' | 'codex' | 'gemini'; label: string } }
+  }
+}

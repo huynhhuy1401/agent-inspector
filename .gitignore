@@ -1,0 +1,6 @@
+/daemon/target/
+node_modules/
+.orca/
+# local notes and agent tooling, not part of the published plugin
+/docs/research/
+/daemon/.claude/
