@@ -1,12 +1,12 @@
-// Client for the remora daemon: one JSON request per line over the named pipe \\.\pipe\remora.
+// Client for the remora daemon: one JSON request per line over a local endpoint, the named pipe
+// \\.\pipe\remora on Windows or the Unix socket <data dir>/remora.sock on Linux and macOS.
 import { connect } from 'node:net'
 import { spawn } from 'node:child_process'
-
-export const DEFAULT_PIPE = '\\\\.\\pipe\\remora'
+import { defaultEndpoint } from './platform'
 
 /** Tests point this at a fake daemon. */
 export function pipePath(): string {
-  return process.env.REMORA_PIPE || DEFAULT_PIPE
+  return process.env.REMORA_PIPE || defaultEndpoint()
 }
 
 export class DaemonError extends Error {
@@ -46,7 +46,8 @@ export function ask<T = any>(req: Record<string, unknown>, timeoutMs = 4000): Pr
       })
     })
     sock.on('error', (e: NodeJS.ErrnoException) =>
-      finish(() => reject(new DaemonError(e.code === 'ENOENT' ? 'remora daemon is not running' : e.message)))
+      // No pipe or socket file (ENOENT), or a socket left by a daemon that died (ECONNREFUSED).
+      finish(() => reject(new DaemonError(e.code === 'ENOENT' || e.code === 'ECONNREFUSED' ? 'remora daemon is not running' : e.message)))
     )
   })
 }

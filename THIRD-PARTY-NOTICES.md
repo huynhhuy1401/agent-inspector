@@ -53,9 +53,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## In remora.exe
+## In the remora binaries
 
-The daemon binary attached to each [release](https://github.com/huynhhuy1401/agent-inspector/releases)
-is built from `daemon/`. It statically links the Rust crates pinned in `daemon/Cargo.lock` (MIT,
+The daemon binaries attached to each [release](https://github.com/huynhhuy1401/agent-inspector/releases)
+are built from `daemon/`. They statically link the Rust crates pinned in `daemon/Cargo.lock` (MIT,
 Apache-2.0, Unlicense, CC0-1.0, BSD-2-Clause and Unicode-3.0 licenses) and SQLite, which is in the
 public domain. Their license texts are attached to the same release as `THIRD-PARTY-LICENSES.txt`.

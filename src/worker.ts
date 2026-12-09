@@ -4,6 +4,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import type { DaemonStatus, SpanDetail } from './protocol'
 import { ask, askOk, DaemonError, startDaemon } from './daemon'
 import { EXPLAIN_AGENTS, explainAgent, runAgent } from './explain'
+import { resolveExe } from './platform'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 
@@ -65,7 +66,7 @@ async function status(orca: OrcaWorkerApi, forceStart: boolean): Promise<DaemonS
     return { running: true, version: s.version, pid: s.pid, agents: s.agents.length, trackedProcs: s.tracked_procs, watched: s.watched_folders }
   } catch (e) {
     const auto = (await orca.settings.get('autoStart')) !== false
-    const exe = String((await orca.settings.get('daemonPath')) || 'remora')
+    const exe = resolveExe(String((await orca.settings.get('daemonPath')) || 'remora'))
     const recently = Date.now() - lastStartAttempt < 15_000
     if (forceStart || (auto && !recently)) {
       lastStartAttempt = Date.now()
@@ -75,7 +76,7 @@ async function status(orca: OrcaWorkerApi, forceStart: boolean): Promise<DaemonS
         const s = await askOk<any>({ cmd: 'status' }, 2000).catch(() => null)
         if (s) return { running: true, started: true, version: s.version, pid: s.pid, agents: s.agents.length, trackedProcs: s.tracked_procs, watched: s.watched_folders }
       }
-      return { running: false, error: r.output || 'could not start the daemon', hint: `Download remora.exe from ${REPO}/releases and put it on PATH, or set its full path in Settings → Agent Inspector (now: ${exe}).` }
+      return { running: false, error: r.output || 'could not start the daemon', hint: `Download remora for your system from ${REPO}/releases and put it on PATH, or set its full path in Settings → Agent Inspector (now: ${exe}).` }
     }
     return { running: false, error: (e as Error).message, hint: 'Run `remora start` in a terminal, or press Start.' }
   }

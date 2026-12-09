@@ -3,6 +3,7 @@ import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { createServer, type Server } from 'node:net'
 import * as main from './worker'
 import { runAgent } from './explain'
+import { defaultEndpoint, resolveExe } from './platform'
 
 const PIPE = `\\\\.\\pipe\\remora-test-${process.pid}`
 
@@ -78,6 +79,20 @@ test('names the agent that explains, defaulting to Claude Code', async () => {
     await worker.deactivate()
     await fallback.deactivate()
   }
+})
+
+test('finds the daemon and the CLIs on Windows, Linux and macOS', () => {
+  // The same socket paths as the daemon's store::data_dir() and ipc::endpoint().
+  assert.equal(defaultEndpoint('win32', {}, 'C:\\Users\\u'), '\\\\.\\pipe\\remora')
+  assert.equal(defaultEndpoint('linux', {}, '/home/u'), '/home/u/.local/state/remora/remora.sock')
+  assert.equal(defaultEndpoint('darwin', {}, '/Users/u'), '/Users/u/Library/Application Support/remora/remora.sock')
+  assert.equal(defaultEndpoint('linux', { REMORA_DATA_DIR: '/tmp/r' }, '/home/u'), '/tmp/r/remora.sock')
+  // A Dock-started app's PATH lacks ~/.local/bin, where Claude Code's installer puts `claude`.
+  const installed = (p: string) => p === '/Users/u/.local/bin/claude'
+  assert.equal(resolveExe('claude', 'darwin', { PATH: '/usr/bin:/bin' }, '/Users/u', installed), '/Users/u/.local/bin/claude')
+  assert.equal(resolveExe('remora', 'linux', { PATH: '/usr/bin' }, '/home/u', () => false), 'remora')
+  assert.equal(resolveExe('/opt/remora', 'linux', {}, '/home/u', () => true), '/opt/remora')
+  assert.equal(resolveExe('remora', 'win32', {}, 'C:\\u', () => true), 'remora')
 })
 
 test('runAgent pipes the prompt on stdin and reports a missing CLI clearly', async () => {

@@ -676,7 +676,8 @@ function stepDetail(s) {
     if (s.kind === 'model') rows.push(['Model', esc(s.name)], ['Input tokens', num(s.tokens_in)], ['Output tokens', num(s.tokens_out)]);
     else {
       const root = procOrder(procs)[0]?.p;
-      if (root && !root.alive) rows.push(['Exit code', `<span class="${root.exit_code ? 'tx-e' : ''}">${exitText(root.exit_code).replace('exit ', '')}</span>`]);
+      // Linux and macOS report an exit code only to the parent, so the daemon may not have one.
+      if (root && !root.alive && root.exit_code != null) rows.push(['Exit code', `<span class="${root.exit_code ? 'tx-e' : ''}">${exitText(root.exit_code).replace('exit ', '')}</span>`]);
       if (s.os.procs) rows.push(['Processes', num(s.os.procs)], ['CPU time', dur(s.os.cpu_ms)], ['Peak memory', bytes(s.os.peak_ram)], ['Disk read', bytes(s.os.io_read)], ['Disk written', bytes(s.os.io_write)]);
       else rows.push(['Processes', '<span class="t2">None started</span>']);
       if (s.os.files) rows.push(['Files', num(s.os.files)]);

@@ -3,6 +3,7 @@
 // its own sign-in, the same as when Orca runs it.
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
+import { resolveExe } from './platform'
 
 export const EXPLAIN_AGENTS = {
   claude: { label: 'Claude Code', exe: 'claude', shell: false, args: ['-p', '--no-session-persistence', '--tools', '', '--output-format', 'text'] },
@@ -18,7 +19,7 @@ export function explainAgent(value: unknown): ExplainAgent {
 /** Sends `prompt` on stdin and resolves with what the agent printed. */
 export function runAgent(agent: ExplainAgent, prompt: string, opts: { signal?: AbortSignal; timeoutMs?: number; exe?: string; args?: string[] } = {}): Promise<string> {
   const a = EXPLAIN_AGENTS[agent]
-  const exe = opts.exe || a.exe
+  const exe = resolveExe(opts.exe || a.exe)
   const args = opts.args ?? [...a.args]
   return new Promise((resolve, reject) => {
     let out = ''

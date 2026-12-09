@@ -10,8 +10,7 @@ the call spawned a 7-process tree, used 41 s of CPU, peaked at 2.1 GB of RAM and
 and that the `npm run dev &` after it left a Vite server listening on `:5173` after the agent moved
 on, with a button to stop it.
 
-> **Status:** works on Windows today. Linux and macOS (Apple Silicon) support is in progress; the
-> plugin goes into Orca's plugin catalog once all three work.
+Runs on **Windows**, **Linux** and **macOS** (Apple Silicon), with Claude Code.
 
 ## What you get
 
@@ -45,13 +44,24 @@ The panel follows the agent in the focused Orca workspace, or you can pick any s
 Agent Inspector reads its data from **remora**, a small background program (a daemon) written in
 Rust. It needs no admin rights.
 
-1. **Get remora.** Download `remora.exe` from the
-   [releases page](https://github.com/huynhhuy1401/agent-inspector/releases) and put it on your
-   `PATH`, or build it yourself:
+1. **Get remora** from the [releases page](https://github.com/huynhhuy1401/agent-inspector/releases):
 
-   ```powershell
+   ```bash
+   # macOS (Apple Silicon)
+   mkdir -p ~/.local/bin && curl -fL https://github.com/huynhhuy1401/agent-inspector/releases/latest/download/remora-aarch64-apple-darwin -o ~/.local/bin/remora && chmod +x ~/.local/bin/remora
+   # Linux (x86-64; one static binary for any distribution)
+   mkdir -p ~/.local/bin && curl -fL https://github.com/huynhhuy1401/agent-inspector/releases/latest/download/remora-x86_64-unknown-linux-musl -o ~/.local/bin/remora && chmod +x ~/.local/bin/remora
+   ```
+
+   On Windows, download `remora-x86_64-pc-windows-msvc.exe`, rename it to `remora.exe` and put it
+   in a folder on your `PATH`. Or build it on any of the three with Rust:
+
+   ```bash
    cargo install --git https://github.com/huynhhuy1401/agent-inspector remora
    ```
+
+   The plugin also looks in `~/.local/bin`, `~/.cargo/bin` and Homebrew's folders when Orca's `PATH`
+   lacks them. Anywhere else works too: set the full path in Settings → Agent Inspector.
 
 2. **Install the plugin** in Orca:
 
@@ -72,7 +82,8 @@ starts the daemon for you, and which agent *Explain with AI* uses (`claude`, `co
 
 Everything stays on your machine. The daemon reads Claude Code's own transcripts in
 `~/.claude/projects`, watches the processes your agents start and the files in their working folder,
-and serves that to the panel over a local-only pipe. Nothing is sent anywhere. *Explain with AI* sends
+and serves that to the panel over a local-only pipe (a Unix socket only you can open on Linux and
+macOS). Nothing is sent anywhere. *Explain with AI* sends
 one tool call's details to the agent you picked, and only when you press the button; its headless runs
 are ignored by the daemon, so they never show up as sessions.
 
@@ -119,6 +130,25 @@ The parts that do the systems work:
 - **Survives Orca restarts.** `remora start` launches the daemon with `CREATE_BREAKAWAY_FROM_JOB`
   (falling back without it), so it leaves the plugin worker's job object and keeps running.
 
+**On Linux and macOS** the same design runs on each system's own sources, behind one small OS
+interface ([`daemon/src/sys`](daemon/src/sys)):
+
+- **Linux** reads `/proc`: `stat` for parents, CPU time and start time, `status` for resident and
+  peak memory, `io` for bytes read and written, `cmdline`, and `net/tcp{,6}` plus each process's
+  `fd` links for listening ports.
+- **macOS** uses libproc (`proc_listallpids`, `proc_pidinfo`, `proc_pid_rusage`),
+  `sysctl(KERN_PROCARGS2)` for command lines, and `lsof` for listening ports. CPU times arrive in
+  Mach ticks, which on Apple Silicon are 125/3 ns each, not 1 ns.
+- A process is known by its PID plus its start time, as on Windows. Claude Code's native installer
+  runs a binary named after its version (`~/.local/share/claude/versions/2.1.310`), so agents are
+  recognised by path as well as by name.
+- The pipe becomes a Unix socket in a folder only you can open, a `flock` keeps it to one daemon, and
+  `remora start` detaches with `setsid`.
+- The one real difference: these systems give a process's exit code only to its parent, and forget
+  its numbers once it is reaped. remora keeps the last sample, so a process that lives only a few
+  milliseconds can show less CPU than it used, and an exit code appears only when remora catches the
+  process before its parent reaps it.
+
 The panel loads a session's whole trace once, then merges in only the newest steps every 1.5 s, so
 long sessions stay complete without re-sending everything.
 
@@ -138,17 +168,20 @@ remora parse <file.jsonl> # offline: the spans of any transcript
 | Path | What it is |
 |---|---|
 | `orca-plugin.json`, [`src/`](src), [`ui/`](ui) | The Orca plugin: the worker (TypeScript, no build step) and the panel (one HTML page). |
-| [`daemon/`](daemon) | remora, the Rust daemon and CLI: transcript tailer, process sampler, file watcher, SQLite store, local pipe server. |
+| [`daemon/`](daemon) | remora, the Rust daemon and CLI: transcript tailer, process sampler, file watcher, SQLite store, local pipe server. `src/sys` and `src/ipc` hold the Windows, Linux and macOS parts. |
 
 ## Develop
 
 ```powershell
-cd daemon; cargo test; cd ..         # transcript parsing, tailing, OS wrappers, store, attribution
+cd daemon; cargo test; cd ..         # unit tests, then tests/e2e.rs: a real daemon and a fake agent on this OS
 orca plugin test .                   # the worker, against a fake daemon on a private pipe
 start ui\panel.html                  # the panel in a browser, on demo data (?layout=tab for the tab)
 orca plugin dev load .               # load this folder into Orca; it prints a fingerprint to approve
 orca plugin shot local.agent-inspector   # a PNG of the panel exactly as Orca draws it
 ```
+
+CI runs formatting, clippy and both test suites on Windows, Linux and macOS (Apple Silicon) for every
+push. A `vX.Y.Z` tag builds the release binaries for all three.
 
 ## Limits
 

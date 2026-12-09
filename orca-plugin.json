@@ -3,7 +3,7 @@
   "id": "agent-inspector",
   "name": "Agent Inspector",
   "version": "0.1.0",
-  "description": "See what your coding agent really did: a live trace of every step, with each tool call's process tree, CPU, memory, disk, files touched and processes left running. Windows only; runs on the free remora daemon.",
+  "description": "See what your coding agent really did: a live trace of every step, with each tool call's process tree, CPU, memory, disk, files touched and processes left running. Windows, Linux and macOS (Apple Silicon); runs on the free remora daemon.",
   "repository": "https://github.com/huynhhuy1401/agent-inspector",
   "license": "MIT",
   "engines": {
