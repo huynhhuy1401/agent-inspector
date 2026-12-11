@@ -2,7 +2,8 @@
 //!
 //! - transcripts (every 300 ms): tail active session files, discover new ones every 5 s
 //! - sampler (every 150 ms): process snapshot → agents, descendants, metrics; ports every ~2 s
-//! - housekeeping (every 1 s): flush to SQLite, keep file watchers in sync
+//! - housekeeping (every 1 s): flush to SQLite, keep file watchers in sync, and with
+//!   `--idle-exit` quit once no agent has run and no request has come for that long
 
 use crate::filewatch::{self, FileWatch};
 use crate::ipc::Listener;
@@ -22,7 +23,7 @@ const PORTS_EVERY_N_SAMPLES: u32 = 13;
 
 static WATCHED: AtomicUsize = AtomicUsize::new(0);
 
-pub fn run() -> ! {
+pub fn run(idle_exit_secs: Option<u64>) -> ! {
     let listener = match Listener::bind() {
         Ok(l) => l,
         Err(_) => {
@@ -35,6 +36,9 @@ pub fn run() -> ! {
     };
     let state = Arc::new(Mutex::new(State {
         started_ms: now_ms(),
+        last_activity_ms: now_ms(),
+        idle_exit_ms: idle_exit_secs
+            .map(|secs| i64::try_from(secs.saturating_mul(1000)).unwrap_or(i64::MAX)),
         ..State::default()
     }));
     let store = match Store::open_default() {
@@ -154,7 +158,11 @@ fn sampler_loop(state: Arc<Mutex<State>>) {
         {
             let mut st = state.lock().unwrap();
             st.born = born;
-            st.sample(&snap, now_ms(), ports.as_ref());
+            let now = now_ms();
+            st.sample(&snap, now, ports.as_ref());
+            if !st.agents.is_empty() {
+                st.last_activity_ms = now;
+            }
         }
         n = n.wrapping_add(1);
         std::thread::sleep(SAMPLE_EVERY.saturating_sub(t.elapsed()));
@@ -173,6 +181,14 @@ fn housekeeping_loop(state: Arc<Mutex<State>>, mut store: Option<Store>) {
                 if let Err(e) = store.flush(&mut st) {
                     eprintln!("remora: flush failed: {e}");
                 }
+            }
+            // Everything is flushed just above, so quitting here loses nothing.
+            if st.idle_expired(now_ms()) {
+                eprintln!(
+                    "remora: no agent and no request for {} s, exiting",
+                    st.idle_exit_ms.unwrap_or(0) / 1000
+                );
+                std::process::exit(0);
             }
             tick.is_multiple_of(2)
                 .then(|| filewatch::wanted_folders(&st))
@@ -211,10 +227,14 @@ fn handle(state: &Arc<Mutex<State>>, req: Value) -> Value {
         .unwrap_or("")
         .to_string();
     let mut st = state.lock().unwrap();
+    st.last_activity_ms = now_ms();
     match cmd {
         "ping" => json!({ "ok": true, "pong": true }),
         "status" => json!({
             "ok": true, "version": env!("CARGO_PKG_VERSION"), "pid": std::process::id(),
+            // The plugin compares this with the remora it bundles, to replace an older daemon.
+            "exe": std::env::current_exe().ok().map(|p| p.to_string_lossy().into_owned()),
+            "idle_exit_secs": st.idle_exit_ms.map(|ms| ms / 1000),
             "uptime_ms": now_ms() - st.started_ms, "sessions": st.sessions.len(),
             "agents": st.agents.values().map(|a| json!({ "pid": a.pid, "session": a.session, "create_ms": a.create_ms, "cmdline": crate::transcript::one_line(&a.cmdline, 160) })).collect::<Vec<_>>(),
             "tracked_procs": st.procs.len(), "alive_procs": st.procs.values().filter(|p| p.alive()).count(),

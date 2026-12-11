@@ -90,6 +90,10 @@ pub struct State {
     pub dirty_procs: HashSet<ProcKey>,
     pub dirty_files: Vec<(String, String, String, char, i64)>,
     pub started_ms: i64,
+    /// When an agent was last seen running or a client last sent a request.
+    pub last_activity_ms: i64,
+    /// From `--idle-exit`: how long the daemon may go without activity before it quits.
+    pub idle_exit_ms: Option<i64>,
     /// Processes that looked like Claude Code but are no agent session (headless one-shots such as
     /// the plugin's "Explain", the Claude desktop app, other Node programs), remembered by
     /// (pid, creation time) so they are not reopened every sample.
@@ -427,6 +431,13 @@ impl State {
             .filter(|p| p.alive())
             .map(|p| p.pid)
             .collect()
+    }
+
+    /// True when a daemon started with `--idle-exit` has gone that long with no agent running
+    /// and no request, so there is nothing to record and nobody looking.
+    pub fn idle_expired(&self, now: i64) -> bool {
+        self.idle_exit_ms
+            .is_some_and(|limit| self.agents.is_empty() && now - self.last_activity_ms >= limit)
     }
 
     /// Claude started without a session id on its command line: match it to the session whose
@@ -809,5 +820,28 @@ mod tests {
         let mut s = State::default();
         let r = s.kill_tree(std::process::id(), 0);
         assert_eq!(r["ok"], false);
+    }
+
+    #[test]
+    fn quits_when_idle_only_with_no_agent_running() {
+        let mut s = State {
+            last_activity_ms: 1_000,
+            ..State::default()
+        };
+        assert!(!s.idle_expired(i64::MAX / 2), "started without --idle-exit");
+        s.idle_exit_ms = Some(600_000);
+        assert!(!s.idle_expired(600_999));
+        assert!(s.idle_expired(601_000));
+        s.agents.insert(
+            7,
+            Agent {
+                pid: 7,
+                create_ms: 0,
+                session: None,
+                cmdline: String::new(),
+                _handle: None,
+            },
+        );
+        assert!(!s.idle_expired(10_000_000), "an agent is running");
     }
 }

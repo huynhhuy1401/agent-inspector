@@ -1,14 +1,14 @@
-// Agent Inspector's worker: relays panel requests to the remora daemon and, on request, asks the
-// person's coding agent to explain a tool call. Runs in Orca's plugin Node process; no build step.
+// Agent Inspector's worker: runs the remora daemon that comes with the plugin, relays panel requests
+// to it and, on request, asks the person's coding agent to explain a tool call. Runs in Orca's
+// plugin Node process; no build step.
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { DaemonStatus, SpanDetail } from './protocol'
-import { ask, askOk, DaemonError, startDaemon } from './daemon'
+import { ask, askOk, DaemonError, startDaemon, stopDaemon } from './daemon'
+import { pluginRoot, prepareBundled, removeOldCopies, type Bundled } from './bundled'
 import { EXPLAIN_AGENTS, explainAgent, runAgent } from './explain'
-import { resolveExe } from './platform'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { dataDir, resolveExe } from './platform'
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-
-let lastStartAttempt = 0
 
 const REPO = 'https://github.com/huynhhuy1401/agent-inspector'
 const TAB = 'Agent Inspector' // the file the tab opens; matches customEditors[0].filenames in orca-plugin.json
@@ -60,25 +60,116 @@ async function openTab(orca: OrcaWorkerApi): Promise<{ opened: true }> {
   return orca.host.call('editor.open', { workspaceId: ws.id, path: tabFile(ws.path) })
 }
 
-async function status(orca: OrcaWorkerApi, forceStart: boolean): Promise<DaemonStatus> {
+// ---------------- running remora ----------------
+
+/** A remora the plugin starts quits after this long with no agent running and no request. The
+ *  plugin starts it again when an agent gets to work or the panel opens. */
+const IDLE_EXIT_SECS = 600
+/** How long to wait before starting remora on its own again after a try. */
+const RETRY_START_MS = 15_000
+/** How long to wait before trying again to replace another remora that would not quit. */
+const RETRY_REPLACE_MS = 5 * 60_000
+
+let lastStartAttempt = 0
+let lastReplace = 0
+let lastWake = 0
+/** Why the last start failed, reported until remora runs. */
+let lastFailure: { error: string; hint: string } | null = null
+let bundled: Bundled | null = null
+
+type Launch = { exe: string; bundled: boolean; hash?: string }
+
+/** The bundled build, copied into remora's data folder once per worker. A failed copy is retried. */
+function bundledBuild(orca: OrcaWorkerApi): Bundled {
+  if (bundled) return bundled
   try {
-    const s = await askOk<any>({ cmd: 'status' }, 1500)
-    return { running: true, version: s.version, pid: s.pid, agents: s.agents.length, trackedProcs: s.tracked_procs, watched: s.watched_folders }
+    return (bundled = prepareBundled(pluginRoot(), dataDir()))
   } catch (e) {
-    const auto = (await orca.settings.get('autoStart')) !== false
-    const exe = resolveExe(String((await orca.settings.get('daemonPath')) || 'remora'))
-    const recently = Date.now() - lastStartAttempt < 15_000
-    if (forceStart || (auto && !recently)) {
-      lastStartAttempt = Date.now()
-      const r = await startDaemon(exe)
-      orca.log(`remora start → ${r.ok ? 'ok' : 'failed'}: ${r.output}`)
-      if (r.ok) {
-        const s = await askOk<any>({ cmd: 'status' }, 2000).catch(() => null)
-        if (s) return { running: true, started: true, version: s.version, pid: s.pid, agents: s.agents.length, trackedProcs: s.tracked_procs, watched: s.watched_folders }
-      }
-      return { running: false, error: r.output || 'could not start the daemon', hint: `Download remora for your system from ${REPO}/releases and put it on PATH, or set its full path in Settings → Agent Inspector (now: ${exe}).` }
+    orca.log(`copying the bundled remora failed: ${(e as Error).message}`)
+    return { missing: `Could not copy the remora that comes with Agent Inspector into ${dataDir()}: ${(e as Error).message}` }
+  }
+}
+
+/** Which remora to run: the one that comes with the plugin, unless Settings names another. */
+async function launch(orca: OrcaWorkerApi): Promise<Launch | { error: string; hint: string }> {
+  const setting = String((await orca.settings.get('daemonPath')) ?? '').trim()
+  // "remora", the default before remora came with the plugin, means no choice was made.
+  if (setting && setting !== 'remora') return { exe: resolveExe(setting), bundled: false }
+  const b = bundledBuild(orca)
+  if ('exe' in b) return { exe: b.exe, bundled: true, hash: b.hash }
+  if (setting === 'remora') return { exe: resolveExe(setting), bundled: false }
+  return { error: b.missing, hint: `Build remora from source (${REPO}#build-remora-yourself) and set its full path in Settings → Agent Inspector.` }
+}
+
+/** Whether two paths name the same file. */
+function sameFile(a: unknown, b: string): boolean {
+  if (typeof a !== 'string' || !a) return false
+  const norm = (p: string) => {
+    let r: string
+    try {
+      r = realpathSync.native(p)
+    } catch {
+      r = resolve(p)
     }
-    return { running: false, error: (e as Error).message, hint: 'Run `remora start` in a terminal, or press Start.' }
+    return process.platform === 'win32' ? r.replace(/^\\\\\?\\/, '').toLowerCase() : r
+  }
+  return norm(a) === norm(b)
+}
+
+function running(s: any, started = false): DaemonStatus {
+  return { running: true, ...(started ? { started: true } : {}), version: s.version, pid: s.pid, agents: s.agents.length, trackedProcs: s.tracked_procs, watched: s.watched_folders }
+}
+
+async function start(orca: OrcaWorkerApi, how: Launch): Promise<DaemonStatus> {
+  lastStartAttempt = Date.now()
+  const r = await startDaemon(how.exe, ['--idle-exit', String(IDLE_EXIT_SECS)])
+  orca.log(`remora start (${how.exe}) → ${r.ok ? 'ok' : 'failed'}: ${r.output}`)
+  const s = r.ok ? await askOk<any>({ cmd: 'status' }, 2000).catch(() => null) : null
+  if (s) {
+    lastFailure = null
+    if (how.hash) removeOldCopies(dataDir(), how.hash)
+    return running(s, true)
+  }
+  bundled = null // copy it again next time, in case the copy was the problem
+  lastFailure = {
+    error: r.output || 'remora did not start.',
+    hint: how.bundled
+      ? `Agent Inspector could not start the remora that comes with it (${how.exe}). If your antivirus stopped it, allow that file, then press Start remora.`
+      : `Check the remora path in Settings → Agent Inspector (now ${how.exe}), or clear it to use the remora that comes with Agent Inspector.`,
+  }
+  return { running: false, ...lastFailure }
+}
+
+/** Is remora up? Starts it when it is not and `autoStart` is on (or the person pressed Start), and
+ *  replaces any remora other than the bundled one, such as an older version left running. */
+async function status(orca: OrcaWorkerApi, forceStart: boolean): Promise<DaemonStatus> {
+  const how = await launch(orca)
+  const s = await askOk<any>({ cmd: 'status' }, 1500).catch(() => null)
+  if (s) {
+    if ('exe' in how && how.bundled && !sameFile(s.exe, how.exe) && Date.now() - lastReplace > RETRY_REPLACE_MS) {
+      lastReplace = Date.now()
+      orca.log(`replacing remora ${s.version} (${s.exe ?? 'an older build'}) with the one that comes with Agent Inspector`)
+      if (await stopDaemon()) return start(orca, how)
+      orca.log('the other remora did not quit; using it')
+    }
+    lastFailure = null
+    return running(s)
+  }
+  if ('error' in how) return { running: false, ...how }
+  const auto = (await orca.settings.get('autoStart')) !== false
+  if (forceStart || (auto && Date.now() - lastStartAttempt > RETRY_START_MS)) return start(orca, how)
+  if (lastFailure) return { running: false, ...lastFailure }
+  return { running: false, error: 'remora is not running.', hint: auto ? '' : 'Starting it automatically is turned off in Settings → Agent Inspector.' }
+}
+
+/** Asks remora; when it is not running (it quits when idle), starts it and asks again. */
+async function call<T = any>(orca: OrcaWorkerApi, req: Record<string, unknown>, timeoutMs?: number): Promise<T> {
+  try {
+    return await askOk<T>(req, timeoutMs)
+  } catch (e) {
+    if (!(e instanceof DaemonError) || e.code !== 'unavailable') throw e
+    if (!(await status(orca, false)).running) throw e
+    return askOk<T>(req, timeoutMs)
   }
 }
 
@@ -104,18 +195,29 @@ function explainPrompt(d: SpanDetail): string {
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
+  // What one worker remembers starts fresh with it, even when Orca reuses the module.
+  bundled = lastFailure = null
+  lastStartAttempt = lastReplace = lastWake = 0
+
   orca.panels.handle('remora.status', (input) => status(orca, input?.start === true))
 
-  orca.panels.handle('remora.sessions', async () => (await askOk<any>({ cmd: 'sessions', limit: 60 })).sessions)
+  // An agent got to work: make sure remora runs to record it, even with no panel open.
+  orca.events.on('agent.status.changed', async (e) => {
+    if (e.state !== 'working' || Date.now() - lastWake < 30_000) return
+    lastWake = Date.now()
+    await status(orca, false).catch((err) => orca.log(`checking on remora failed: ${(err as Error).message}`))
+  })
+
+  orca.panels.handle('remora.sessions', async () => (await call(orca, { cmd: 'sessions', limit: 60 })).sessions)
 
   orca.panels.handle('remora.trace', async ({ session, since, limit, model }) => {
-    const v = await askOk<any>({ cmd: 'trace', session, since, limit: limit ?? 120, model: model ?? true })
+    const v = await call(orca, { cmd: 'trace', session, since, limit: limit ?? 120, model: model ?? true })
     return v.unchanged ? { unchanged: true, version: v.version } : { unchanged: false, ...v }
   })
 
-  orca.panels.handle('remora.span', ({ session, span }) => askOk<SpanDetail>({ cmd: 'span', session, span }))
-  orca.panels.handle('remora.procs', async ({ session }) => (await askOk<any>({ cmd: 'procs', session })).procs)
-  orca.panels.handle('remora.files', async ({ session }) => (await askOk<any>({ cmd: 'files', session })).files)
+  orca.panels.handle('remora.span', ({ session, span }) => call<SpanDetail>(orca, { cmd: 'span', session, span }))
+  orca.panels.handle('remora.procs', async ({ session }) => (await call(orca, { cmd: 'procs', session })).procs)
+  orca.panels.handle('remora.files', async ({ session }) => (await call(orca, { cmd: 'files', session })).files)
 
   orca.panels.handle('remora.kill', async ({ pid, createMs }) => {
     const r = await ask<any>({ cmd: 'kill', pid, create_ms: createMs })
@@ -137,7 +239,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('remora.explain', async ({ session, span }, { signal }) => {
     const agent = explainAgent(await orca.settings.get('explainAgent'))
-    const detail = await askOk<SpanDetail>({ cmd: 'span', session, span })
+    const detail = await call<SpanDetail>(orca, { cmd: 'span', session, span })
     try {
       const markdown = await runAgent(agent, explainPrompt(detail), { signal, timeoutMs: 120_000 })
       return { markdown, agent: EXPLAIN_AGENTS[agent].label }

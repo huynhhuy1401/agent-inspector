@@ -25,13 +25,17 @@ USAGE:
   remora parse FILE.jsonl      print the spans of a transcript, offline
   remora daemon                run the daemon in this terminal
   remora rpc JSON              send one raw request to the daemon and print its answer
+
+OPTIONS:
+  --idle-exit SECS             with start or daemon: quit once no agent has run and no request
+                               has come for SECS seconds (the Orca plugin starts remora this way)
 ";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.first().map(String::as_str) {
-        Some("daemon") => daemon::run(),
-        Some("start") => cmd_start(),
+        Some("daemon") => daemon::run(idle_exit(&args)),
+        Some("start") => cmd_start(idle_exit(&args)),
         Some("stop") => cmd_simple(json!({ "cmd": "shutdown" })),
         Some("status") => cmd_simple(json!({ "cmd": "status" })),
         Some("sessions") => cmd_sessions(args.get(1).and_then(|n| n.parse().ok()).unwrap_or(15)),
@@ -62,14 +66,20 @@ fn usage() -> i32 {
     2
 }
 
+/// The seconds after `--idle-exit`, when given and above zero.
+fn idle_exit(args: &[String]) -> Option<u64> {
+    let i = args.iter().position(|a| a == "--idle-exit")?;
+    args.get(i + 1)?.parse().ok().filter(|&secs| secs > 0)
+}
+
 // ---------------- daemon control ----------------
 
-fn cmd_start() -> i32 {
+fn cmd_start(idle_exit: Option<u64>) -> i32 {
     if ipc::daemon_running() {
         println!("remora daemon already running");
         return 0;
     }
-    match spawn_daemon() {
+    match spawn_daemon(idle_exit) {
         Ok(pid) => {
             for _ in 0..60 {
                 if ipc::daemon_running() {
@@ -95,11 +105,20 @@ fn log_path() -> PathBuf {
     store::data_dir().join("remora.log")
 }
 
+/// The arguments of the background `remora daemon` that `remora start` launches.
+fn daemon_args(idle_exit: Option<u64>) -> Vec<String> {
+    let mut args = vec!["daemon".to_string()];
+    if let Some(secs) = idle_exit {
+        args.extend(["--idle-exit".to_string(), secs.to_string()]);
+    }
+    args
+}
+
 /// Starts `remora daemon` with no console window, detached from this process. It first tries to
 /// break away from any job object the caller is in (Orca runs plugin workers in one), so the
 /// daemon survives when the caller exits.
 #[cfg(windows)]
-fn spawn_daemon() -> std::io::Result<u32> {
+fn spawn_daemon(idle_exit: Option<u64>) -> std::io::Result<u32> {
     use std::os::windows::process::CommandExt;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
@@ -116,7 +135,7 @@ fn spawn_daemon() -> std::io::Result<u32> {
             .append(true)
             .open(log_path())?;
         match std::process::Command::new(&exe)
-            .arg("daemon")
+            .args(daemon_args(idle_exit))
             .stdin(std::process::Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log)
@@ -133,7 +152,7 @@ fn spawn_daemon() -> std::io::Result<u32> {
 /// Starts `remora daemon` in a session of its own, so it has no controlling terminal and outlives
 /// the terminal, or the Orca plugin worker, that started it.
 #[cfg(unix)]
-fn spawn_daemon() -> std::io::Result<u32> {
+fn spawn_daemon(idle_exit: Option<u64>) -> std::io::Result<u32> {
     use std::os::unix::process::CommandExt;
     std::fs::create_dir_all(store::data_dir()).ok();
     let log = std::fs::OpenOptions::new()
@@ -141,7 +160,7 @@ fn spawn_daemon() -> std::io::Result<u32> {
         .append(true)
         .open(log_path())?;
     let mut cmd = std::process::Command::new(std::env::current_exe()?);
-    cmd.arg("daemon")
+    cmd.args(daemon_args(idle_exit))
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
@@ -161,7 +180,7 @@ fn ask(req: Value) -> Result<Value, String> {
 }
 
 fn ask_autostart(req: Value) -> Result<Value, String> {
-    if !ipc::daemon_running() && cmd_start() != 0 {
+    if !ipc::daemon_running() && cmd_start(None) != 0 {
         return Err("could not start the daemon".into());
     }
     ask(req)
@@ -498,6 +517,18 @@ fn fmt_num(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_idle_exit() {
+        let args = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(idle_exit(&args("start --idle-exit 600")), Some(600));
+        assert_eq!(idle_exit(&args("start")), None);
+        assert_eq!(idle_exit(&args("start --idle-exit")), None);
+        assert_eq!(idle_exit(&args("start --idle-exit soon")), None);
+        assert_eq!(idle_exit(&args("daemon --idle-exit 0")), None);
+        assert_eq!(daemon_args(Some(600)), ["daemon", "--idle-exit", "600"]);
+        assert_eq!(daemon_args(None), ["daemon"]);
+    }
 
     #[test]
     fn formats_units() {

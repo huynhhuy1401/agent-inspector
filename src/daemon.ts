@@ -59,13 +59,24 @@ export async function askOk<T = any>(req: Record<string, unknown>, timeoutMs?: n
   return v as T
 }
 
-/** Runs `<exe> start`, which launches the daemon detached and waits until it answers. */
-export function startDaemon(exe: string): Promise<{ ok: boolean; output: string }> {
+/** Asks the running daemon to quit and waits until its endpoint is free; false if it never was. */
+export async function stopDaemon(timeoutMs = 5000): Promise<boolean> {
+  await ask({ cmd: 'shutdown' }, 1500).catch(() => {})
+  const until = Date.now() + timeoutMs
+  while (Date.now() < until) {
+    if (!(await ask({ cmd: 'ping' }, 500).then(() => true, () => false))) return true
+    await new Promise((r) => setTimeout(r, 150))
+  }
+  return false
+}
+
+/** Runs `<exe> start [args]`, which launches the daemon detached and waits until it answers. */
+export function startDaemon(exe: string, args: string[] = []): Promise<{ ok: boolean; output: string }> {
   return new Promise((resolve) => {
     let output = ''
     let child
     try {
-      child = spawn(exe, ['start'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+      child = spawn(exe, ['start', ...args], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
     } catch (e) {
       resolve({ ok: false, output: String(e) })
       return

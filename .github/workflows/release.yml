@@ -1,18 +1,53 @@
 name: Release
 
-# A vX.Y.Z tag builds remora for each platform and publishes a GitHub release with the binaries.
-# Run it by hand (Actions → Release → Run workflow) to build and check them without publishing.
+# Publishes Agent Inspector vX.Y.Z with remora inside it. Bump `version` in orca-plugin.json and
+# daemon/Cargo.toml on main first, then run this from main: Actions → Release → Run workflow, or
+# `gh workflow run release.yml -f version=X.Y.Z`. It builds remora for each platform, commits the
+# builds into bin/ on main, tags that commit vX.Y.Z (the commit Orca installs), takes bin/ off main
+# again in a second commit, and publishes a GitHub release with the same files.
+# With publish off it only builds and checks the binaries.
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, as in orca-plugin.json (such as 0.2.0)"
+        required: true
+        type: string
+      publish:
+        description: "Commit, tag and publish (off: only build and check)"
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: write
 
 jobs:
+  check:
+    name: versions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Versions match, and the tag is new
+        env:
+          VERSION: ${{ inputs.version }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$VERSION is not X.Y.Z"; exit 1; }
+          plugin=$(jq -r .version orca-plugin.json)
+          daemon=$(sed -n 's/^version = "\(.*\)"$/\1/p' daemon/Cargo.toml | head -n 1)
+          [ "$plugin" = "$VERSION" ] || { echo "::error::orca-plugin.json says $plugin, not $VERSION"; exit 1; }
+          [ "$daemon" = "$VERSION" ] || { echo "::error::daemon/Cargo.toml says $daemon, not $VERSION"; exit 1; }
+          if [ "$PUBLISH" = true ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::publish from main, not $GITHUB_REF"; exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" > /dev/null; then
+            echo "::error::v$VERSION already exists"; exit 1
+          fi
+
   build:
     name: remora (${{ matrix.target }})
+    needs: check
     strategy:
       fail-fast: false
       matrix:
@@ -49,31 +84,55 @@ jobs:
           path: dist/*
 
   release:
+    name: commit, tag and publish
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: inputs.publish
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/download-artifact@v4
         with:
-          path: dist
+          path: bin
           merge-multiple: true
       - name: Licenses of the bundled crates
         run: |
           (cd daemon && cargo fetch --locked)
-          python3 .github/scripts/third-party-licenses.py daemon dist/THIRD-PARTY-LICENSES.txt \
+          python3 .github/scripts/third-party-licenses.py daemon bin/THIRD-PARTY-LICENSES.txt \
             x86_64-pc-windows-msvc x86_64-unknown-linux-musl aarch64-apple-darwin
       - name: Checksums
-        run: cd dist && sha256sum * > SHA256SUMS.txt
-      - name: Publish
+        run: |
+          chmod +x bin/remora-*
+          cd bin && sha256sum remora-* THIRD-PARTY-LICENSES.txt > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Commit the builds into bin/, tag that commit, and take them off main again
+        env:
+          VERSION: ${{ inputs.version }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add --force bin
+          git commit -q -m "Release v$VERSION" \
+            -m "remora for Windows (x64), Linux (x64) and macOS (Apple Silicon) in bin/, built from the parent commit by $RUN_URL"
+          git tag -a "v$VERSION" -m "Agent Inspector v$VERSION"
+          git rm -r -q --cached bin
+          git commit -q -m "Take the v$VERSION builds off main" \
+            -m "They stay in the v$VERSION tag, which is what Orca installs."
+          # Both or neither: if main moved meanwhile, nothing is published; run the workflow again.
+          git push --atomic origin HEAD:refs/heads/main "refs/tags/v$VERSION"
+      - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          REPO: ${{ github.repository }}
         run: |
           cat > notes.md <<EOF
-          **remora**, the daemon Agent Inspector reads from, for Windows (x64), Linux (x64, static) and macOS (Apple Silicon).
-          Install steps are in the [README](https://github.com/${{ github.repository }}#install). \`SHA256SUMS.txt\` has the checksums,
-          and \`THIRD-PARTY-LICENSES.txt\` the licenses of the libraries built into the binaries.
+          Install Agent Inspector from Orca's plugin list (Settings → Plugins), or with
+          \`orca plugin install $REPO\`. remora comes inside the plugin; there is nothing else to install.
+
+          The files below are the same remora builds, for using the remora CLI on its own: Windows (x64),
+          Linux (x64, static) and macOS (Apple Silicon). \`SHA256SUMS.txt\` has their checksums, and
+          \`THIRD-PARTY-LICENSES.txt\` the licenses of the libraries built into them.
           EOF
-          gh release create "${{ github.ref_name }}" dist/* --repo "${{ github.repository }}" \
-            --title "Agent Inspector ${{ github.ref_name }}" --notes-file notes.md
+          gh release create "v$VERSION" bin/* --repo "$REPO" --verify-tag \
+            --title "Agent Inspector v$VERSION" --notes-file notes.md

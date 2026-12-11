@@ -1,6 +1,8 @@
 /daemon/target/
 node_modules/
 .orca/
+# remora builds: the release workflow commits them only into the tagged release commit
+/bin/
 # local notes and agent tooling, not part of the published plugin
 /docs/research/
 /daemon/.claude/

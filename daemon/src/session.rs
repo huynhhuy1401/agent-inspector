@@ -204,11 +204,15 @@ pub fn mtime_ms(md: &std::fs::Metadata) -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-/// `~/.claude/projects`.
+/// `~/.claude/projects`. The home folder comes from `USERPROFILE` or `HOME`, else from the OS:
+/// Orca gives plugin workers a filtered environment, and so the remora they start, which on
+/// Windows can lack both.
 pub fn claude_projects_dir() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
-        .map(|h| PathBuf::from(h).join(".claude").join("projects"))
+        .map(PathBuf::from)
+        .or_else(std::env::home_dir)
+        .map(|h| h.join(".claude").join("projects"))
 }
 
 /// Every session transcript under `~/.claude/projects`, with its modification time.

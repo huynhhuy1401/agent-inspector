@@ -779,7 +779,7 @@ function applyTheme() {
   RM.classList.toggle('light', light);
 }
 function blankHtml() {
-  if (S.status && !S.status.running) return `<div class="blank">${ico('plug', 20)}<b>The remora daemon isn't running</b><p>${esc(S.status.error || '')}${S.status.hint ? `<br>${esc(S.status.hint)}` : ''}</p><button class="btn pri" data-a="start">Start daemon</button></div>`;
+  if (S.status && !S.status.running) return `<div class="blank">${ico('plug', 20)}<b>remora isn't running</b><p>${esc(S.status.error || '')}${S.status.hint ? `<br>${esc(S.status.hint)}` : ''}</p><button class="btn pri" data-a="start">Start remora</button></div>`;
   if (S.err && !S.trace) return `<div class="blank">${ico('x', 20)}<b>Request failed</b><p>${esc(S.err)}</p><button class="btn outline" data-a="retry">Retry</button></div>`;
   if (S.status && !S.sessions.length) return `<div class="blank">${ico('shell', 20)}<b>No agent sessions yet</b><p>Start Claude Code in a workspace and it appears here.</p></div>`;
   return `<div class="blank"><div class="ex-run">${spin()}Connecting…</div></div>`;

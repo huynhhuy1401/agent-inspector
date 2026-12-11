@@ -31,7 +31,70 @@ fn main() {
         return;
     }
     run();
+    idle_exit();
     println!("test e2e ... ok");
+}
+
+/// A daemon started with `--idle-exit`, the way the Orca plugin starts it, quits by itself once no
+/// agent runs and nobody asks anything. Where a real coding agent runs (a developer's machine),
+/// the daemon rightly keeps going, so the check is skipped there; CI runners have no agent.
+fn idle_exit() {
+    let tmp = std::env::temp_dir().join(format!("remora-e2e-idle-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let home = tmp.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let endpoint = if cfg!(windows) {
+        format!(r"\\.\pipe\remora-e2e-idle-{}", std::process::id())
+    } else {
+        tmp.join("d.sock").to_string_lossy().into_owned()
+    };
+    let child = Command::new(env!("CARGO_BIN_EXE_remora"))
+        .args(["daemon", "--idle-exit", "2"])
+        .env("REMORA_PIPE", &endpoint)
+        .env("REMORA_DATA_DIR", tmp.join("data"))
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start the daemon");
+    let mut daemon = Guard {
+        child,
+        endpoint: Some(endpoint.clone()),
+    };
+    let status = wait_for("the idle daemon", Duration::from_secs(15), || {
+        rpc(&endpoint, json!({ "cmd": "status" }))
+    });
+    assert_eq!(status["idle_exit_secs"], 2, "{status}");
+    assert!(
+        status["exe"].as_str().is_some_and(|exe| !exe.is_empty()),
+        "no exe in {status}"
+    );
+    // That status request restarted the 2 s count; nothing asks anything from here on.
+    let asked = Instant::now();
+    loop {
+        if let Some(code) = daemon.child.try_wait().unwrap() {
+            assert!(code.success(), "the idle daemon failed: {code}");
+            println!(
+                "e2e: the idle daemon quit {:?} after the last request",
+                asked.elapsed()
+            );
+            break;
+        }
+        if asked.elapsed() > Duration::from_secs(8) {
+            let st = rpc(&endpoint, json!({ "cmd": "status" })).expect("status");
+            let agents = st["agents"].as_array().map_or(0, Vec::len);
+            assert!(
+                agents > 0,
+                "an idle daemon with no agent kept running: {st}"
+            );
+            println!("e2e: idle exit not checked: {agents} coding agent(s) run on this machine");
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    drop(daemon);
+    let _ = fs::remove_dir_all(&tmp);
 }
 
 fn run() {

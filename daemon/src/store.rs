@@ -42,6 +42,7 @@ fn platform_base() -> PathBuf {
 fn home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
+        .or_else(std::env::home_dir)
         .unwrap_or_else(std::env::temp_dir)
 }
 

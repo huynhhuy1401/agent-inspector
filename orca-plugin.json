@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "agent-inspector",
   "name": "Agent Inspector",
-  "version": "0.1.1",
-  "description": "See what your coding agent really did: a live trace of every step, with each tool call's process tree, CPU, memory, disk, files touched and processes left running. Windows, Linux and macOS (Apple Silicon); runs on the free remora daemon.",
+  "version": "0.2.0",
+  "description": "See what your coding agent really did: a live trace of every step, with each tool call's process tree, CPU, memory, disk, files touched and processes left running. Windows, Linux and macOS (Apple Silicon), with nothing else to install.",
   "repository": "https://github.com/huynhhuy1401/agent-inspector",
   "license": "MIT",
   "engines": {
@@ -22,18 +22,23 @@
         "whenHidden": "keep"
       }
     ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      }
+    ],
     "settings": [
       {
         "key": "daemonPath",
-        "title": "remora executable",
-        "description": "Path to remora.exe, the daemon Agent Inspector reads from, or just \"remora\" when it is on PATH.",
+        "title": "Your own remora (optional)",
+        "description": "Agent Inspector comes with remora, the daemon it reads from. Leave this empty to use that one, or give the full path of another remora build to run instead.",
         "type": "string",
-        "default": "remora"
+        "default": ""
       },
       {
         "key": "autoStart",
-        "title": "Start the remora daemon automatically",
-        "description": "Run `remora start` when the panel opens and the daemon is not running.",
+        "title": "Start remora automatically",
+        "description": "Start remora when the panel opens or an agent starts working. It quits by itself after 10 minutes with no agent running and no panel open.",
         "type": "boolean",
         "default": true
       },
