@@ -1,0 +1,4 @@
+62a4af8de4bb649cb6ef439196c9fc4bb50551f00963fc09893e0f759cc95c15  remora-aarch64-apple-darwin
+8c2ec049b4094a9df6243ecaa4a199ffb8dc955ebf5333f1abec75e5973b3fa6  remora-x86_64-pc-windows-msvc.exe
+126d95bb850c78ac8c9c1ae43a5ad71f0596d6d1755d05bac1686e4510d987a6  remora-x86_64-unknown-linux-musl
+b319d3e4716d0c9cfedeeb958d4a9a1b1cbf396dced9055946d3bc4377b081f0  THIRD-PARTY-LICENSES.txt
