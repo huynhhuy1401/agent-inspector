@@ -1,10 +1,10 @@
-// Agent Inspector's worker: runs the remora daemon that comes with the plugin, relays panel requests
+// Agent Inspector's worker: gets and runs the remora daemon (see builds.ts), relays panel requests
 // to it and, on request, asks the person's coding agent to explain a tool call. Runs in Orca's
 // plugin Node process; no build step.
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { DaemonStatus, SpanDetail } from './protocol'
 import { ask, askOk, DaemonError, startDaemon, stopDaemon } from './daemon'
-import { pluginRoot, prepareBundled, removeOldCopies, type Bundled } from './bundled'
+import { DownloadError, fetchBuild, planBuild, pluginRoot, removeOldCopies, type Build, type Plan } from './builds'
 import { EXPLAIN_AGENTS, explainAgent, runAgent } from './explain'
 import { dataDir, resolveExe } from './platform'
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
@@ -67,38 +67,64 @@ async function openTab(orca: OrcaWorkerApi): Promise<{ opened: true }> {
 const IDLE_EXIT_SECS = 600
 /** How long to wait before starting remora on its own again after a try. */
 const RETRY_START_MS = 15_000
+/** How long to wait before downloading remora on its own again after a download failed, and after
+ *  one that came back as a different file. */
+const RETRY_DOWNLOAD_MS = 2 * 60_000
+const RETRY_MISMATCH_MS = 30 * 60_000
 /** How long to wait before trying again to replace another remora that would not quit. */
 const RETRY_REPLACE_MS = 5 * 60_000
+/** How long a status request waits for a start before answering with how far it got, so the
+ *  panel can show a slow download's progress. The start carries on meanwhile. */
+const START_WAIT_MS = 4_000
 
 let lastStartAttempt = 0
+let downloadRetryAt = 0
 let lastReplace = 0
 let lastWake = 0
 /** Why the last start failed, reported until remora runs. */
 let lastFailure: { error: string; hint: string } | null = null
-let bundled: Bundled | null = null
+let planned: Plan | null = null
+/** The start under way, shared by every request that comes in meanwhile. */
+let starting: Promise<DaemonStatus> | null = null
+let progress: { got: number; size: number } | null = null
 
-type Launch = { exe: string; bundled: boolean; hash?: string }
+type Launch = { exe: string; custom: true } | { exe: string; custom: false; build: Build }
 
-/** The bundled build, copied into remora's data folder once per worker. A failed copy is retried. */
-function bundledBuild(orca: OrcaWorkerApi): Bundled {
-  if (bundled) return bundled
+const setPath = 'set its full path in Settings → Agent Inspector'
+
+/** Which build this computer runs, decided once per worker. A failure is retried. */
+function plan(orca: OrcaWorkerApi): Plan {
+  if (planned) return planned
   try {
-    return (bundled = prepareBundled(pluginRoot(), dataDir()))
+    return (planned = planBuild(pluginRoot(), dataDir()))
   } catch (e) {
-    orca.log(`copying the bundled remora failed: ${(e as Error).message}`)
-    return { missing: `Could not copy the remora that comes with Agent Inspector into ${dataDir()}: ${(e as Error).message}` }
+    orca.log(`finding the remora build failed: ${(e as Error).message}`)
+    return { missing: `Could not read the remora build: ${(e as Error).message}` }
   }
 }
 
-/** Which remora to run: the one that comes with the plugin, unless Settings names another. */
+/** Which remora to run: the release build Agent Inspector downloads, unless Settings names another. */
 async function launch(orca: OrcaWorkerApi): Promise<Launch | { error: string; hint: string }> {
   const setting = String((await orca.settings.get('daemonPath')) ?? '').trim()
-  // "remora", the default before remora came with the plugin, means no choice was made.
-  if (setting && setting !== 'remora') return { exe: resolveExe(setting), bundled: false }
-  const b = bundledBuild(orca)
-  if ('exe' in b) return { exe: b.exe, bundled: true, hash: b.hash }
-  if (setting === 'remora') return { exe: resolveExe(setting), bundled: false }
-  return { error: b.missing, hint: `Build remora from source (${REPO}#build-remora-yourself) and set its full path in Settings → Agent Inspector.` }
+  // "remora", the default before Agent Inspector got remora itself, means no choice was made.
+  if (setting && setting !== 'remora') return { exe: resolveExe(setting), custom: true }
+  const p = plan(orca)
+  if ('exe' in p) return { exe: p.exe, custom: false, build: p }
+  if (setting === 'remora') return { exe: resolveExe(setting), custom: true }
+  return { error: p.missing, hint: `Build remora from source (${REPO}#build-remora-yourself) and ${setPath}.` }
+}
+
+/** Why getting the build failed, and what the person can do about it. */
+function fetchFailure(build: Build, e: unknown): { error: string; hint: string } {
+  const message = (e as Error)?.message ?? String(e)
+  if (!('pin' in build)) return { error: `Could not copy remora into ${dataDir()}: ${message}.`, hint: 'Check that folder, then press Start remora.' }
+  if (e instanceof DownloadError && e.mismatch)
+    return { error: `The remora download was not the file Agent Inspector expects (${message}), so it was not run.`, hint: `Try again later. If it keeps happening, please report it at ${REPO}/issues.` }
+  if (!(e instanceof DownloadError)) return { error: `Could not save remora into ${dataDir()}: ${message}.`, hint: 'Check that folder, then press Start remora.' }
+  return {
+    error: `Could not download remora: ${message}.`,
+    hint: `Agent Inspector downloads remora, the program that watches your agents, from GitHub the first time it runs. Check your connection, then press Start remora. Or download ${build.pin.url} yourself and ${setPath}.`,
+  }
 }
 
 /** Whether two paths name the same file. */
@@ -120,44 +146,101 @@ function running(s: any, started = false): DaemonStatus {
   return { running: true, ...(started ? { started: true } : {}), version: s.version, pid: s.pid, agents: s.agents.length, trackedProcs: s.tracked_procs, watched: s.watched_folders }
 }
 
-async function start(orca: OrcaWorkerApi, how: Launch): Promise<DaemonStatus> {
+/** Gets the build (downloading it the first time), then starts it. With `replacing`, the remora
+ *  that answered then is stopped first, once the build is ready, so a failed download leaves it be. */
+async function start(orca: OrcaWorkerApi, how: Launch, replacing?: any): Promise<DaemonStatus> {
   lastStartAttempt = Date.now()
+  if (!how.custom) {
+    try {
+      await fetchBuild(how.build, (got, size) => (progress = { got, size }))
+    } catch (e) {
+      planned = null // decide again next time, in case the plugin folder changed
+      lastFailure = fetchFailure(how.build, e)
+      if ('pin' in how.build) downloadRetryAt = Date.now() + (e instanceof DownloadError && e.mismatch ? RETRY_MISMATCH_MS : RETRY_DOWNLOAD_MS)
+      orca.log(`getting remora failed: ${(e as Error)?.message ?? e}`)
+      return replacing ? running(replacing) : { running: false, ...lastFailure }
+    } finally {
+      progress = null
+    }
+  }
+  if (replacing && !(await stopDaemon())) {
+    orca.log('the other remora did not quit; using it')
+    return running(replacing)
+  }
   const r = await startDaemon(how.exe, ['--idle-exit', String(IDLE_EXIT_SECS)])
   orca.log(`remora start (${how.exe}) → ${r.ok ? 'ok' : 'failed'}: ${r.output}`)
   const s = r.ok ? await askOk<any>({ cmd: 'status' }, 2000).catch(() => null) : null
   if (s) {
     lastFailure = null
-    if (how.hash) removeOldCopies(dataDir(), how.hash)
+    if (!how.custom) removeOldCopies(dataDir(), how.build.hash)
     return running(s, true)
   }
-  bundled = null // copy it again next time, in case the copy was the problem
+  planned = null // copy or download it again next time, in case the file was the problem
   lastFailure = {
     error: r.output || 'remora did not start.',
-    hint: how.bundled
-      ? `Agent Inspector could not start the remora that comes with it (${how.exe}). If your antivirus stopped it, allow that file, then press Start remora.`
-      : `Check the remora path in Settings → Agent Inspector (now ${how.exe}), or clear it to use the remora that comes with Agent Inspector.`,
+    hint: how.custom
+      ? `Check the remora path in Settings → Agent Inspector (now ${how.exe}), or clear it to use the remora Agent Inspector downloads.`
+      : `Agent Inspector could not start remora (${how.exe}). If your antivirus stopped it, allow that file, then press Start remora.`,
   }
   return { running: false, ...lastFailure }
 }
 
+/** Starts remora unless a start is already under way, which it then joins. */
+function begin(orca: OrcaWorkerApi, how: Launch, replacing?: any): Promise<DaemonStatus> {
+  if (starting) return starting
+  const p: Promise<DaemonStatus> = start(orca, how, replacing).finally(() => {
+    if (starting === p) starting = null
+  })
+  return (starting = p)
+}
+
+/** Waits up to START_WAIT_MS for a start; if it takes longer (a slow download), answers with
+ *  `meanwhile`, or with how far the start got, and lets the start carry on. */
+async function settle(p: Promise<DaemonStatus>, meanwhile?: DaemonStatus): Promise<DaemonStatus> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<DaemonStatus>((resolve) => {
+    // Tests wait less.
+    timer = setTimeout(() => resolve(meanwhile ?? preparing()), Number(process.env.AGENT_INSPECTOR_START_WAIT_MS) || START_WAIT_MS)
+  })
+  try {
+    return await Promise.race([p, late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function preparing(): DaemonStatus {
+  const mb = (n: number) => (n / 1048576).toFixed(1)
+  return progress
+    ? {
+        running: false,
+        preparing: true,
+        error: `Downloading remora from GitHub: ${mb(progress.got)} of ${mb(progress.size)} MB.`,
+        hint: 'Agent Inspector downloads remora, the program that watches your agents, the first time it runs, and checks it against the SHA-256 it ships with.',
+      }
+    : { running: false, preparing: true, error: 'Starting remora…', hint: '' }
+}
+
 /** Is remora up? Starts it when it is not and `autoStart` is on (or the person pressed Start), and
- *  replaces any remora other than the bundled one, such as an older version left running. */
+ *  replaces any remora other than Agent Inspector's own, such as an older version left running. */
 async function status(orca: OrcaWorkerApi, forceStart: boolean): Promise<DaemonStatus> {
   const how = await launch(orca)
   const s = await askOk<any>({ cmd: 'status' }, 1500).catch(() => null)
   if (s) {
-    if ('exe' in how && how.bundled && !sameFile(s.exe, how.exe) && Date.now() - lastReplace > RETRY_REPLACE_MS) {
+    if ('exe' in how && !how.custom && !sameFile(s.exe, how.exe) && !starting && Date.now() - lastReplace > RETRY_REPLACE_MS) {
       lastReplace = Date.now()
-      orca.log(`replacing remora ${s.version} (${s.exe ?? 'an older build'}) with the one that comes with Agent Inspector`)
-      if (await stopDaemon()) return start(orca, how)
-      orca.log('the other remora did not quit; using it')
+      orca.log(`replacing remora ${s.version} (${s.exe ?? 'an older build'}) with Agent Inspector's own`)
+      // The other remora keeps answering while the new build downloads.
+      return settle(begin(orca, how, s), running(s))
     }
     lastFailure = null
     return running(s)
   }
   if ('error' in how) return { running: false, ...how }
+  if (starting) return settle(starting)
   const auto = (await orca.settings.get('autoStart')) !== false
-  if (forceStart || (auto && Date.now() - lastStartAttempt > RETRY_START_MS)) return start(orca, how)
+  const now = Date.now()
+  if (forceStart || (auto && now - lastStartAttempt > RETRY_START_MS && now >= downloadRetryAt)) return settle(begin(orca, how))
   if (lastFailure) return { running: false, ...lastFailure }
   return { running: false, error: 'remora is not running.', hint: auto ? '' : 'Starting it automatically is turned off in Settings → Agent Inspector.' }
 }
@@ -196,8 +279,9 @@ function explainPrompt(d: SpanDetail): string {
 
 export default function activate(orca: OrcaWorkerApi): void {
   // What one worker remembers starts fresh with it, even when Orca reuses the module.
-  bundled = lastFailure = null
-  lastStartAttempt = lastReplace = lastWake = 0
+  planned = lastFailure = progress = null
+  starting = null
+  lastStartAttempt = downloadRetryAt = lastReplace = lastWake = 0
 
   orca.panels.handle('remora.status', (input) => status(orca, input?.start === true))
 

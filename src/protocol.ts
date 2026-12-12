@@ -4,7 +4,8 @@ export {}
 
 export type DaemonStatus =
   | { running: true; version: string; pid: number; agents: number; trackedProcs: number; watched: number; started?: boolean }
-  | { running: false; error: string; hint: string }
+  /** `preparing` while remora downloads or starts; `error` then says how far it got. */
+  | { running: false; error: string; hint: string; preparing?: boolean }
 
 export type SessionRow = {
   id: string

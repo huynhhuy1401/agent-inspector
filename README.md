@@ -10,8 +10,8 @@ the call spawned a 7-process tree, used 41 s of CPU, peaked at 2.1 GB of RAM and
 and that the `npm run dev &` after it left a Vite server listening on `:5173` after the agent moved
 on, with a button to stop it.
 
-Runs on **Windows**, **Linux** and **macOS** (Apple Silicon), with Claude Code. Everything it needs
-comes with it: install the plugin, open the panel.
+Runs on **Windows**, **Linux** and **macOS** (Apple Silicon), with Claude Code. It sets up everything it
+needs by itself: install the plugin, open the panel.
 
 ## What you get
 
@@ -52,17 +52,25 @@ Orca asks you to approve it, because the plugin runs its own code. Then click Ag
 (a pulse line) in Orca's right sidebar. That's all.
 
 Agent Inspector reads its data from **remora**, a small background program (a daemon) written in
-Rust, and remora comes inside the plugin: builds for Windows (x64, which Windows on Arm runs too),
-Linux (x64, one static binary for any distribution) and macOS (Apple Silicon). The panel starts it
-the first time it opens, without admin rights, and nothing is downloaded.
+Rust and built from [`daemon/`](daemon) in this repository. Orca's plugin catalog doesn't allow
+programs inside plugins, so the first time the panel opens or an agent starts working, Agent
+Inspector downloads the remora build for your computer (about 3 MB) from this repository's
+[GitHub releases](https://github.com/huynhhuy1401/agent-inspector/releases) and starts it, without
+admin rights. There are builds for Windows (x64, which Windows on Arm runs too), Linux (x64, one
+static binary for any distribution) and macOS (Apple Silicon).
 
-- remora runs from a copy in its data folder (`%LOCALAPPDATA%\remora\bin`,
-  `~/.local/state/remora/bin` or `~/Library/Application Support/remora/bin`), so Orca can update or
-  remove the plugin while remora runs.
+- The plugin carries each build's size and SHA-256 in [`remora-builds.json`](remora-builds.json),
+  and runs a download only if it matches them exactly.
+- remora runs from its data folder (`%LOCALAPPDATA%\remora\bin`, `~/.local/state/remora/bin` or
+  `~/Library/Application Support/remora/bin`), so Orca can update or remove the plugin while remora
+  runs. It is downloaded again only when a plugin update brings a new remora.
 - It quits by itself after 10 minutes with no agent running and no panel open, and starts again when
   an agent starts working in Orca or you open the panel.
 - An older remora still running, such as one you installed by hand for an earlier version, is replaced
-  by the one that comes with the plugin.
+  by Agent Inspector's own once that is downloaded.
+- With *Start remora automatically* turned off, nothing is downloaded until you press **Start
+  remora**. Without access to GitHub, download the build yourself from the releases page and put its
+  full path under **Your own remora** in Settings → Agent Inspector.
 
 **Settings** (Settings → Agent Inspector): whether the plugin starts remora for you, which agent
 *Explain with AI* uses (`claude`, `codex` or `gemini`), and, only to run a build of your own, the path
@@ -82,7 +90,8 @@ Inspector.
 
 ## Privacy
 
-Everything stays on your machine, and the plugin downloads nothing. The daemon reads Claude Code's own transcripts in
+Everything stays on your machine. Apart from downloading remora from GitHub (see
+[Install](#install)), the plugin makes no network requests. The daemon reads Claude Code's own transcripts in
 `~/.claude/projects`, watches the processes your agents start and the files in their working folder,
 and serves that to the panel over a local-only pipe (a Unix socket only you can open on Linux and
 macOS). Nothing is sent anywhere. *Explain with AI* sends
@@ -164,7 +173,7 @@ long sessions stay complete without re-sending everything.
 
 ## The remora CLI
 
-The daemon doubles as a command-line tool. The copy that comes with the plugin isn't on your `PATH`:
+The daemon doubles as a command-line tool. The copy Agent Inspector runs isn't on your `PATH`:
 for the CLI, download remora from the [releases page](https://github.com/huynhhuy1401/agent-inspector/releases)
 or build it (see [Build remora yourself](#build-remora-yourself)).
 
@@ -181,7 +190,8 @@ remora parse <file.jsonl> # offline: the spans of any transcript
 |---|---|
 | `orca-plugin.json`, [`src/`](src), [`ui/`](ui) | The Orca plugin: the worker (TypeScript, no build step) and the panel (one HTML page). |
 | [`daemon/`](daemon) | remora, the Rust daemon and CLI: transcript tailer, process sampler, file watcher, SQLite store, local pipe server. `src/sys` and `src/ipc` hold the Windows, Linux and macOS parts. |
-| `bin/` | remora's release builds, with their checksums and licenses. Only in release tags, which are what Orca installs; `main` has none. |
+| [`remora-builds.json`](remora-builds.json) | The remora release builds the plugin downloads: URL, size and SHA-256 for each platform. Written by the release workflow. |
+| `bin/` | Your own remora builds, for development. Ignored by Git, so never published. |
 
 ## Develop
 
@@ -193,8 +203,9 @@ orca plugin dev load .               # load this folder into Orca; it prints a f
 orca plugin shot local.agent-inspector   # a PNG of the panel exactly as Orca draws it
 ```
 
-A development folder has no `bin/`, so the plugin says it has no remora build. Build one into
-`bin/` under its release name (`bin/` is ignored by Git), or set **Your own remora** in Settings:
+A development folder downloads the remora that `remora-builds.json` names (the latest release), like
+any install. To run your own build instead, put it into `bin/` under its release name, or set **Your
+own remora** in Settings:
 
 ```powershell
 cd daemon; cargo build --release; cd ..
@@ -202,7 +213,8 @@ mkdir bin; copy daemon\target\release\remora.exe bin\remora-x86_64-pc-windows-ms
 ```
 
 CI runs formatting, clippy and both test suites on Windows, Linux and macOS (Apple Silicon) for every
-push.
+push, and checks that the repository has no binary files: Orca's catalog leaves out a release with
+executables, archives, symlinks, or fonts other than WOFF and WOFF2.
 
 ### Release
 
@@ -210,13 +222,14 @@ Bump `version` in `orca-plugin.json` and `daemon/Cargo.toml` (then `cargo check`
 update `Cargo.lock`), push to `main`, and run the Release workflow with that version:
 
 ```powershell
-gh workflow run release.yml -f version=0.2.0
+gh workflow run release.yml -f version=0.2.1
 ```
 
-It builds remora for Windows, Linux and macOS, commits the builds into `bin/`, tags that commit
-`v0.2.0` (the commit Orca installs), takes `bin/` off `main` again in a second commit, and publishes a
-GitHub release with the same files. Orca's plugin directory picks up the tag within about 40 minutes.
-Run it with `-f publish=false` to only build and check the binaries.
+It builds remora for Windows, Linux and macOS, writes the builds' URLs, sizes and SHA-256 hashes into
+`remora-builds.json`, commits that on `main`, tags the commit `v0.2.1` (the commit Orca installs) and
+publishes a GitHub release with the builds, which is where the plugin downloads them from. Orca's
+plugin directory picks up the tag within about 40 minutes. Run it with `-f publish=false` to only
+build and check the binaries.
 
 ## Limits
 

@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "agent-inspector",
   "name": "Agent Inspector",
-  "version": "0.2.0",
-  "description": "See what your coding agent really did: a live trace of every step, with each tool call's process tree, CPU, memory, disk, files touched and processes left running. Windows, Linux and macOS (Apple Silicon), with nothing else to install.",
+  "version": "0.2.1",
+  "description": "See what your coding agent really did: a live trace of every step, with each tool call's process tree, CPU, memory, disk, files touched and processes left running. Windows, Linux and macOS (Apple Silicon), with nothing else to install: it downloads its open-source helper, remora, from GitHub on first use.",
   "repository": "https://github.com/huynhhuy1401/agent-inspector",
   "license": "MIT",
   "engines": {
@@ -31,14 +31,14 @@
       {
         "key": "daemonPath",
         "title": "Your own remora (optional)",
-        "description": "Agent Inspector comes with remora, the daemon it reads from. Leave this empty to use that one, or give the full path of another remora build to run instead.",
+        "description": "Agent Inspector downloads remora, the daemon it reads from, from its GitHub release. Leave this empty to use that one, or give the full path of another remora build to run instead.",
         "type": "string",
         "default": ""
       },
       {
         "key": "autoStart",
         "title": "Start remora automatically",
-        "description": "Start remora when the panel opens or an agent starts working. It quits by itself after 10 minutes with no agent running and no panel open.",
+        "description": "Start remora when the panel opens or an agent starts working, downloading it the first time. It quits by itself after 10 minutes with no agent running and no panel open.",
         "type": "boolean",
         "default": true
       },

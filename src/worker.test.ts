@@ -1,11 +1,14 @@
-// Runs src/worker.ts against a fake remora daemon on a private named pipe.
+// Runs src/worker.ts against a fake remora daemon on a private named pipe, and a fake GitHub on a
+// local port.
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { createServer as createHttpServer } from 'node:http'
 import { createServer, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as main from './worker'
-import { bundledName, pluginRoot, prepareBundled, removeOldCopies } from './bundled'
+import { DownloadError, fetchBuild, planBuild, pluginRoot, readPin, removeOldCopies, targetOf, type Pin } from './builds'
 import { runAgent } from './explain'
 import { dataDir, defaultEndpoint, resolveExe } from './platform'
 
@@ -17,14 +20,58 @@ process.env.REMORA_DATA_DIR = join(TMP, 'data')
 const NO_PLUGIN = join(TMP, 'no-plugin')
 process.env.AGENT_INSPECTOR_ROOT = NO_PLUGIN
 
-/** A plugin folder whose bin/ holds a fake build for this computer; null where none is bundled. */
+const TARGETS = ['x86_64-pc-windows-msvc', 'x86_64-unknown-linux-musl', 'aarch64-apple-darwin']
+const TARGET = targetOf(process.platform, process.arch)
+const FILE = `remora-${TARGET}${process.platform === 'win32' ? '.exe' : ''}`
+const sha256 = (s: string) => createHash('sha256').update(s).digest('hex')
+
+/** A plugin folder whose bin/ holds a fake local build for this computer; null where it has none. */
 function fakePlugin(dir: string, content: string): string | null {
-  const name = bundledName(process.platform, process.arch)
-  if (!name) return null
+  if (!TARGET) return null
   const root = join(TMP, dir)
   mkdirSync(join(root, 'bin'), { recursive: true })
-  writeFileSync(join(root, 'bin', name), content)
+  writeFileSync(join(root, 'bin', FILE), content)
   return root
+}
+
+/** A plugin folder whose remora-builds.json names `pin` for every target. */
+function pinnedPlugin(dir: string, pin: Pin): string {
+  const root = join(TMP, dir)
+  mkdirSync(root, { recursive: true })
+  writeFileSync(join(root, 'remora-builds.json'), JSON.stringify({ version: '9.9.9', builds: Object.fromEntries(TARGETS.map((t) => [t, pin])) }))
+  return root
+}
+
+/** A stand-in for GitHub's release downloads: `files` by path, anything else 404. With `hold`, the
+ *  second half of each file waits for `release()`. */
+async function fakeGitHub(files: Record<string, string>, hold = false) {
+  const hits: string[] = []
+  let release = () => {}
+  const held = new Promise<void>((r) => (release = r))
+  const server = createHttpServer(async (req, res) => {
+    hits.push(req.url ?? '')
+    const body = files[req.url ?? '']
+    if (body === undefined) return void res.writeHead(404, 'Not Found').end()
+    // GitHub answers a release download with a redirect to its file host.
+    if (body.startsWith('redirect:')) return void res.writeHead(302, { location: body.slice('redirect:'.length) }).end()
+    res.writeHead(200, { 'content-length': Buffer.byteLength(body) })
+    if (!hold) return void res.end(body)
+    res.write(body.slice(0, body.length / 2))
+    await held
+    res.end(body.slice(body.length / 2))
+  })
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  const port = (server.address() as { port: number }).port
+  return {
+    url: (path: string) => `http://127.0.0.1:${port}${path}`,
+    hits,
+    release: () => release(),
+    close: () => {
+      release()
+      server.closeAllConnections()
+      server.close()
+    },
+  }
 }
 
 /** A daemon stand-in. With `quit`, a `shutdown` request closes it, as the real one exits. */
@@ -108,46 +155,152 @@ test('names the agent that explains, defaulting to Claude Code', async () => {
   }
 })
 
-test('finds its own folder, which holds bin/, the way Orca loads it', () => {
+test('finds its own folder and the release builds it names, the way Orca loads it', () => {
   delete process.env.AGENT_INSPECTOR_ROOT
   try {
-    assert.ok(existsSync(join(pluginRoot(), 'orca-plugin.json')), pluginRoot())
+    const root = pluginRoot()
+    assert.ok(existsSync(join(root, 'orca-plugin.json')), root)
+    // remora-builds.json, which the release workflow writes, names a build for every target.
+    for (const target of TARGETS) {
+      const pin = readPin(root, target)
+      assert.ok(pin, `remora-builds.json names no build for ${target}`)
+      assert.match(pin.url, /^https:\/\/github\.com\/huynhhuy1401\/agent-inspector\/releases\/download\/v\d+\.\d+\.\d+\//)
+      assert.ok(pin.url.endsWith(`/${pin.file}`) && pin.file.includes(target), pin.url)
+    }
   } finally {
     process.env.AGENT_INSPECTOR_ROOT = NO_PLUGIN
   }
 })
 
-test('copies the bundled build into the data folder once, and again when it changes', () => {
+test('copies a local build into the data folder once, and again when it changes', async () => {
   const root = join(TMP, 'plugin-copy')
   const data = join(TMP, 'copies')
   const name = 'remora-x86_64-pc-windows-msvc.exe'
   mkdirSync(join(root, 'bin'), { recursive: true })
   writeFileSync(join(root, 'bin', name), 'build one')
-  const one: any = prepareBundled(root, data, 'win32', 'x64')
+  const one: any = planBuild(root, data, 'win32', 'x64')
   assert.match(one.exe, /[\\/]bin[\\/][0-9a-f]{12}[\\/]remora\.exe$/)
+  await fetchBuild(one, undefined, 'win32')
   assert.equal(readFileSync(one.exe, 'utf8'), 'build one')
   // A damaged copy is replaced; an intact one is kept.
   writeFileSync(one.exe, 'damaged')
-  assert.equal((prepareBundled(root, data, 'win32', 'x64') as any).exe, one.exe)
+  await fetchBuild(one, undefined, 'win32')
   assert.equal(readFileSync(one.exe, 'utf8'), 'build one')
-  // A new build (a plugin update) gets its own folder; the old copy goes once the new one runs.
+  // A new build gets its own folder; the old copy goes once the new one runs.
   writeFileSync(join(root, 'bin', name), 'build two')
-  const two: any = prepareBundled(root, data, 'win32', 'x64')
+  const two: any = planBuild(root, data, 'win32', 'x64')
   assert.notEqual(two.exe, one.exe)
+  await fetchBuild(two, undefined, 'win32')
   removeOldCopies(data, two.hash)
   assert.equal(existsSync(one.exe), false)
   assert.equal(readFileSync(two.exe, 'utf8'), 'build two')
   // Windows on Arm runs the x64 build; other computers have none yet.
-  assert.equal(bundledName('win32', 'arm64'), name)
-  assert.match((prepareBundled(root, data, 'linux', 'arm64') as any).missing, /no remora build for Linux on arm64/)
-  assert.match((prepareBundled(root, data, 'darwin', 'arm64') as any).missing, /bin\/remora-aarch64-apple-darwin is missing/)
+  assert.equal((planBuild(root, data, 'win32', 'arm64') as any).exe, two.exe)
+  assert.match((planBuild(root, data, 'linux', 'arm64') as any).missing, /no remora build for Linux on arm64/)
+  assert.match((planBuild(root, data, 'darwin', 'arm64') as any).missing, /remora-builds\.json has none for aarch64-apple-darwin/)
 })
 
-test('keeps the bundled remora running, and replaces any other one', async () => {
+test('downloads the release build once, and refuses one that does not match', async () => {
+  const body = 'a remora build'
+  const gh = await fakeGitHub({ '/v9/remora': body, '/v9/bigger': `${body}, and more`, '/release/remora': 'redirect:/v9/remora' })
+  const data = join(TMP, 'downloads')
+  const pin: Pin = { file: 'remora', url: gh.url('/release/remora'), size: body.length, sha256: sha256(body) }
+  try {
+    const plan: any = planBuild(pinnedPlugin('plugin-pinned', pin), data, 'linux', 'x64')
+    assert.equal(plan.exe, join(data, 'bin', pin.sha256.slice(0, 12), 'remora'))
+    const seen: number[] = []
+    await fetchBuild(plan, (got) => seen.push(got), 'linux')
+    assert.equal(readFileSync(plan.exe, 'utf8'), body)
+    assert.equal(seen[seen.length - 1], body.length)
+    assert.deepEqual(gh.hits, ['/release/remora', '/v9/remora'])
+    // The copy is checked and kept: no second download.
+    await fetchBuild(plan, undefined, 'linux')
+    assert.equal(gh.hits.length, 2)
+
+    // Into a folder of their own: `data` already has an intact copy of the build with that hash.
+    const refused = async (p: Pin, message: RegExp, mismatch: boolean) => {
+      const plan: any = planBuild(pinnedPlugin('plugin-refused', p), join(TMP, 'refused'), 'linux', 'x64')
+      const e: any = await fetchBuild(plan, undefined, 'linux').then(
+        () => null,
+        (err) => err,
+      )
+      assert.ok(e instanceof DownloadError, String(e))
+      assert.match(e.message, message)
+      assert.equal(e.mismatch, mismatch)
+      assert.equal(existsSync(plan.exe), false)
+    }
+    await refused({ ...pin, sha256: sha256('another build') }, /does not match the SHA-256/, true)
+    await refused({ ...pin, url: gh.url('/v9/bigger') }, /larger than the 14 bytes/, true)
+    await refused({ ...pin, url: gh.url('/v9/gone'), sha256: sha256('x') }, /127\.0\.0\.1:\d+ answered 404 Not Found/, false)
+  } finally {
+    gh.close()
+  }
+  // A port nothing listens on any more (and no connection to it is pooled).
+  const dead = await fakeGitHub({})
+  dead.close()
+  const offline: any = planBuild(pinnedPlugin('plugin-offline', { ...pin, url: dead.url('/v9/remora'), sha256: sha256('y') }), data, 'linux', 'x64')
+  await assert.rejects(fetchBuild(offline, undefined, 'linux'), /could not reach 127\.0\.0\.1:\d+: connect ECONNREFUSED/)
+})
+
+test('downloads remora on its first start, showing how far it got', async () => {
+  if (!TARGET) return
+  const body = 'not really a program, but the expected file'
+  const gh = await fakeGitHub({ [`/v9/${FILE}`]: body }, true)
+  process.env.REMORA_PIPE = `${PIPE}-download`
+  process.env.AGENT_INSPECTOR_START_WAIT_MS = '300'
+  const pin: Pin = { file: FILE, url: gh.url(`/v9/${FILE}`), size: body.length, sha256: sha256(body) }
+  process.env.AGENT_INSPECTOR_ROOT = pinnedPlugin('plugin-first-start', pin)
+  const worker = await mountWorker(main, { host: mockHost() })
+  try {
+    // Half the file is in: the answer says so, and the download carries on.
+    const first: any = await worker.request('remora.status')
+    assert.equal(first.preparing, true, JSON.stringify(first))
+    assert.match(first.error, /^Downloading remora from GitHub: 0\.0 of 0\.0 MB\.$/)
+    gh.release()
+    // Then it starts the file, which is no real program here, and says so.
+    let s: any = first
+    for (let i = 0; i < 40 && s.preparing; i++) s = await worker.request('remora.status')
+    assert.equal(s.running, false)
+    assert.match(s.hint, /could not start remora/)
+    const exe = join(dataDir(), 'bin', pin.sha256.slice(0, 12), process.platform === 'win32' ? 'remora.exe' : 'remora')
+    assert.ok(s.hint.includes(exe), s.hint)
+    assert.equal(readFileSync(exe, 'utf8'), body)
+    assert.equal(gh.hits.length, 1)
+  } finally {
+    await worker.deactivate()
+    gh.close()
+    delete process.env.AGENT_INSPECTOR_START_WAIT_MS
+  }
+
+  // A build GitHub does not have: the panel hears why, and how to get remora another way.
+  const gone = await fakeGitHub({})
+  const missing: Pin = { ...pin, url: gone.url('/v9/gone'), sha256: sha256('gone') }
+  process.env.AGENT_INSPECTOR_ROOT = pinnedPlugin('plugin-gone', missing)
+  const again = await mountWorker(main, { host: mockHost() })
+  try {
+    const s: any = await again.request('remora.status')
+    assert.equal(s.running, false)
+    assert.match(s.error, /^Could not download remora: 127\.0\.0\.1:\d+ answered 404 Not Found\.$/)
+    assert.ok(s.hint.includes(missing.url), s.hint)
+    // It waits before downloading again on its own; Start remora tries at once.
+    assert.equal(((await again.request('remora.status')) as any).error, s.error)
+    assert.equal(gone.hits.length, 1)
+    await again.request('remora.status', { start: true })
+    assert.equal(gone.hits.length, 2)
+  } finally {
+    await again.deactivate()
+    gone.close()
+    delete process.env.REMORA_PIPE
+    process.env.AGENT_INSPECTOR_ROOT = NO_PLUGIN
+  }
+})
+
+test('keeps its own remora running, and replaces any other one', async () => {
   const root = fakePlugin('plugin-replace', 'not really a program')
   if (!root) return
-  const own: string = (prepareBundled(root, dataDir()) as any).exe
-  let exe = own
+  const own: any = planBuild(root, dataDir())
+  await fetchBuild(own)
+  let exe = own.exe
   const pipe = `${PIPE}-replace`
   process.env.REMORA_PIPE = pipe
   process.env.AGENT_INSPECTOR_ROOT = root
@@ -169,8 +322,8 @@ test('keeps the bundled remora running, and replaces any other one', async () =>
     assert.equal(seen.some((r) => r.cmd === 'shutdown'), true)
     // It then starts its own copy, which is no real program here, and says so.
     assert.equal(s.running, false)
-    assert.match(s.hint, /could not start the remora that comes with it/)
-    assert.ok(s.hint.includes(own), s.hint)
+    assert.match(s.hint, /could not start remora/)
+    assert.ok(s.hint.includes(own.exe), s.hint)
     await replace.deactivate()
   } finally {
     server.close()

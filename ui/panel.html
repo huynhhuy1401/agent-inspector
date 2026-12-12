@@ -418,7 +418,8 @@ async function refresh(force) {
   busy = true; tickN++;
   try {
     if (!S.status || !S.status.running) {
-      if (!force && S.status && tickN % 4 !== 1) return;
+      // A start under way (the first one downloads remora) is asked about on every tick.
+      if (!force && S.status && !S.status.preparing && tickN % 4 !== 1) return;
       S.status = await request('remora.status', { start: !!force }, 15000).catch((e) => ({ running: false, error: e.message || String(e), hint: '' }));
       if (!S.status.running) { render(); return; }
     }
@@ -779,6 +780,7 @@ function applyTheme() {
   RM.classList.toggle('light', light);
 }
 function blankHtml() {
+  if (S.status && S.status.preparing) return `<div class="blank"><div class="ex-run">${spin()}${esc(S.status.error || 'Starting remora…')}</div>${S.status.hint ? `<p>${esc(S.status.hint)}</p>` : ''}</div>`;
   if (S.status && !S.status.running) return `<div class="blank">${ico('plug', 20)}<b>remora isn't running</b><p>${esc(S.status.error || '')}${S.status.hint ? `<br>${esc(S.status.hint)}` : ''}</p><button class="btn pri" data-a="start">Start remora</button></div>`;
   if (S.err && !S.trace) return `<div class="blank">${ico('x', 20)}<b>Request failed</b><p>${esc(S.err)}</p><button class="btn outline" data-a="retry">Retry</button></div>`;
   if (S.status && !S.sessions.length) return `<div class="blank">${ico('shell', 20)}<b>No agent sessions yet</b><p>Start Claude Code in a workspace and it appears here.</p></div>`;

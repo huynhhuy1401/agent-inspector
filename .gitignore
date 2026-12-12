@@ -1,7 +1,7 @@
 /daemon/target/
 node_modules/
 .orca/
-# remora builds: the release workflow commits them only into the tagged release commit
+# your own remora builds, for development; Orca's catalog refuses a release with binary files
 /bin/
 # local notes and agent tooling, not part of the published plugin
 /docs/research/

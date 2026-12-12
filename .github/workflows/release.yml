@@ -1,16 +1,18 @@
 name: Release
 
-# Publishes Agent Inspector vX.Y.Z with remora inside it. Bump `version` in orca-plugin.json and
-# daemon/Cargo.toml on main first, then run this from main: Actions → Release → Run workflow, or
-# `gh workflow run release.yml -f version=X.Y.Z`. It builds remora for each platform, commits the
-# builds into bin/ on main, tags that commit vX.Y.Z (the commit Orca installs), takes bin/ off main
-# again in a second commit, and publishes a GitHub release with the same files.
+# Publishes Agent Inspector vX.Y.Z. Bump `version` in orca-plugin.json and daemon/Cargo.toml on main
+# first, then run this from main: Actions → Release → Run workflow, or
+# `gh workflow run release.yml -f version=X.Y.Z`. It builds remora for each platform, writes the
+# builds' download URLs, sizes and SHA-256 hashes into remora-builds.json, commits that on main, tags
+# the commit vX.Y.Z (the commit Orca installs) and publishes a GitHub release with the builds, which
+# is where the plugin downloads remora from. Orca's catalog leaves out any release with binary files,
+# so the builds themselves never go into the repository.
 # With publish off it only builds and checks the binaries.
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to release, as in orca-plugin.json (such as 0.2.0)"
+        description: "Version to release, as in orca-plugin.json (such as 0.2.1)"
         required: true
         type: string
       publish:
@@ -44,6 +46,8 @@ jobs:
           if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" > /dev/null; then
             echo "::error::v$VERSION already exists"; exit 1
           fi
+      - name: No binary files, which Orca's catalog refuses
+        run: bash .github/scripts/catalog-files.sh
 
   build:
     name: remora (${{ matrix.target }})
@@ -93,34 +97,59 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/download-artifact@v4
         with:
-          path: bin
+          path: dist
           merge-multiple: true
-      - name: Licenses of the bundled crates
+      - name: Licenses of the crates built into remora
         run: |
           (cd daemon && cargo fetch --locked)
-          python3 .github/scripts/third-party-licenses.py daemon bin/THIRD-PARTY-LICENSES.txt \
+          python3 .github/scripts/third-party-licenses.py daemon dist/THIRD-PARTY-LICENSES.txt \
             x86_64-pc-windows-msvc x86_64-unknown-linux-musl aarch64-apple-darwin
       - name: Checksums
         run: |
-          chmod +x bin/remora-*
-          cd bin && sha256sum remora-* THIRD-PARTY-LICENSES.txt > SHA256SUMS.txt && cat SHA256SUMS.txt
-      - name: Commit the builds into bin/, tag that commit, and take them off main again
+          chmod +x dist/remora-*
+          cd dist && sha256sum remora-* THIRD-PARTY-LICENSES.txt > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Name the builds in remora-builds.json
+        env:
+          VERSION: ${{ inputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'EOF'
+          import hashlib, json, os
+          version, repo = os.environ["VERSION"], os.environ["REPO"]
+          builds = {}
+          for target in ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-musl", "aarch64-apple-darwin"]:
+              name = f"remora-{target}" + (".exe" if "windows" in target else "")
+              data = open(f"dist/{name}", "rb").read()
+              builds[target] = {
+                  "file": name,
+                  "url": f"https://github.com/{repo}/releases/download/v{version}/{name}",
+                  "size": len(data),
+                  "sha256": hashlib.sha256(data).hexdigest(),
+              }
+          with open("remora-builds.json", "w") as f:
+              json.dump({"version": version, "builds": builds}, f, indent=2)
+              f.write("\n")
+          EOF
+          cat remora-builds.json
+      - name: Commit remora-builds.json and tag that commit
         env:
           VERSION: ${{ inputs.version }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add --force bin
+          git add remora-builds.json
+          bash .github/scripts/catalog-files.sh
           git commit -q -m "Release v$VERSION" \
-            -m "remora for Windows (x64), Linux (x64) and macOS (Apple Silicon) in bin/, built from the parent commit by $RUN_URL"
+            -m "remora-builds.json names the remora builds for Windows (x64), Linux (x64) and macOS (Apple Silicon) attached to the v$VERSION release, built from the parent commit by $RUN_URL"
           git tag -a "v$VERSION" -m "Agent Inspector v$VERSION"
-          git rm -r -q --cached bin
-          git commit -q -m "Take the v$VERSION builds off main" \
-            -m "They stay in the v$VERSION tag, which is what Orca installs."
           # Both or neither: if main moved meanwhile, nothing is published; run the workflow again.
           git push --atomic origin HEAD:refs/heads/main "refs/tags/v$VERSION"
       - name: Publish the GitHub release
+        # The plugin downloads remora from this release. If this step fails, the tag is already
+        # pushed and names this run's builds: publish exactly those by hand, with
+        # `gh run download <this run's id>` and then `gh release create vX.Y.Z remora-* --verify-tag`.
+        # Never re-run the workflow for it; that would build, and hash, new binaries.
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
@@ -128,11 +157,13 @@ jobs:
         run: |
           cat > notes.md <<EOF
           Install Agent Inspector from Orca's plugin list (Settings → Plugins), or with
-          \`orca plugin install $REPO\`. remora comes inside the plugin; there is nothing else to install.
+          \`orca plugin install $REPO\`. The first time it runs, it downloads the remora build for your
+          computer from this release and checks it against the SHA-256 in \`remora-builds.json\`;
+          there is nothing else to install.
 
-          The files below are the same remora builds, for using the remora CLI on its own: Windows (x64),
-          Linux (x64, static) and macOS (Apple Silicon). \`SHA256SUMS.txt\` has their checksums, and
-          \`THIRD-PARTY-LICENSES.txt\` the licenses of the libraries built into them.
+          The same builds work as the remora CLI on its own: Windows (x64), Linux (x64, static) and
+          macOS (Apple Silicon). \`SHA256SUMS.txt\` has their checksums, and \`THIRD-PARTY-LICENSES.txt\`
+          the licenses of the libraries built into them.
           EOF
-          gh release create "v$VERSION" bin/* --repo "$REPO" --verify-tag \
+          gh release create "v$VERSION" dist/* --repo "$REPO" --verify-tag \
             --title "Agent Inspector v$VERSION" --notes-file notes.md

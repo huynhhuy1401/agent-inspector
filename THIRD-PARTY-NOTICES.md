@@ -55,8 +55,8 @@ SOFTWARE.
 
 ## In the remora binaries
 
-The daemon binaries in the plugin's `bin/` folder, also attached to each
-[release](https://github.com/huynhhuy1401/agent-inspector/releases), are built from `daemon/`. They
-statically link the Rust crates pinned in `daemon/Cargo.lock` (MIT, Apache-2.0, Unlicense, CC0-1.0,
-BSD-2-Clause and Unicode-3.0 licenses) and SQLite, which is in the public domain. Their license
-texts ship beside them as `bin/THIRD-PARTY-LICENSES.txt`, and with each release.
+The daemon binaries attached to each
+[release](https://github.com/huynhhuy1401/agent-inspector/releases), which the plugin downloads, are
+built from `daemon/`. They statically link the Rust crates pinned in `daemon/Cargo.lock` (MIT,
+Apache-2.0, Unlicense, CC0-1.0, BSD-2-Clause and Unicode-3.0 licenses) and SQLite, which is in the
+public domain. Their license texts are attached to each release as `THIRD-PARTY-LICENSES.txt`.
