@@ -7,11 +7,15 @@ on:
 
 jobs:
   catalog:
-    name: no binary files (Orca's catalog)
+    name: Orca's catalog rules
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: bash .github/scripts/catalog-files.sh
+      - name: No binary files
+        run: bash .github/scripts/catalog-files.sh
+      - name: A description the catalog shows whole
+        # The catalog cuts it at 300 characters, mid-word (0.2.1's ended "on firs").
+        run: jq -e '(.description | length) <= 300' orca-plugin.json > /dev/null || { echo "::error::orca-plugin.json's description is $(jq '.description | length' orca-plugin.json) characters; Orca's catalog shows 300"; exit 1; }
 
   daemon:
     name: daemon (${{ matrix.os }})

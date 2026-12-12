@@ -103,12 +103,16 @@ declare module 'orca' {
     /** Is the daemon up? Starts it when `autoStart` is on and it is not. */
     'remora.status': { input: { start?: boolean } | undefined; output: DaemonStatus }
     'remora.sessions': { output: SessionRow[] }
-    /** `unchanged: true` when the session is still at `since`. */
+    /** `unchanged: true` when the session is still at `since`. A trace over Orca's 1 MiB per answer
+     *  carries its newest spans and a `rest` token for `remora.trace.rest`. */
     'remora.trace': {
       input: { session: string; since?: number; limit?: number; model?: boolean }
-      output: { unchanged: true; version: number } | ({ unchanged: false } & Trace)
+      output: { unchanged: true; version: number } | ({ unchanged: false; rest?: string } & Trace)
     }
-    'remora.span': { input: { session: string; span: string }; output: SpanDetail }
+    /** The next older piece of a long trace; `rest` is null after the last one. */
+    'remora.trace.rest': { input: { token: string }; output: { spans: SpanRow[]; rest: string | null } }
+    /** `procs_omitted` counts processes left out to keep the answer under 1 MiB. */
+    'remora.span': { input: { session: string; span: string }; output: SpanDetail & { procs_omitted?: number } }
     'remora.procs': { input: { session: string }; output: ProcRow[] }
     'remora.files': { input: { session: string }; output: FileRow[] }
     'remora.kill': { input: { pid: number; createMs: number }; output: { killed: number[]; errors: string[] } }

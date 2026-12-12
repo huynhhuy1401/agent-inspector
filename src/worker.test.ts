@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import * as main from './worker'
 import { DownloadError, fetchBuild, planBuild, pluginRoot, readPin, removeOldCopies, targetOf, type Pin } from './builds'
 import { runAgent } from './explain'
+import { ANSWER_BYTES, fitDetail, splitSpans } from './pieces'
 import { dataDir, defaultEndpoint, resolveExe } from './platform'
 
 const PIPE = `\\\\.\\pipe\\remora-test-${process.pid}`
@@ -373,4 +374,67 @@ test('runAgent pipes the prompt on stdin and reports a missing CLI clearly', asy
   assert.equal(await runAgent('claude', '  hello agent\n', { exe: node, args: ['-e', 'process.stdin.pipe(process.stdout)'], timeoutMs: 10_000 }), 'hello agent')
   await assert.rejects(runAgent('claude', 'x', { exe: node, args: ['-e', 'console.error("not signed in");process.exit(3)'], timeoutMs: 10_000 }), /Claude Code exited with code 3: not signed in/)
   await assert.rejects(runAgent('claude', 'x', { exe: 'remora-no-such-agent-cli', timeoutMs: 10_000 }), /Could not find `remora-no-such-agent-cli`/)
+})
+
+// Orca refuses a panel request whose answer is over 1 MiB.
+const MiB = 1024 * 1024
+const size = (v: unknown) => Buffer.byteLength(JSON.stringify(v))
+const step = (i: number) => ({ id: `toolu_${i}`, kind: 'tool', name: 'Bash', label: `Ran step ${i}`, start_ms: 1_000 + i, preview: 'x'.repeat(480) })
+
+test('splits a long trace into pieces that each fit one answer, newest first', () => {
+  const trace = { version: 3, stats: { spans: 3000 }, spans: Array.from({ length: 3000 }, (_, i) => step(i)) }
+  const pieces = splitSpans(trace)
+  assert.ok(pieces.length >= 3, `${pieces.length} pieces`)
+  assert.ok(size({ ...trace, spans: pieces[0], rest: 'token-0000000000000-000000' }) <= ANSWER_BYTES)
+  for (const p of pieces.slice(1)) assert.ok(size({ spans: p, rest: 'token-0000000000000-000000' }) <= ANSWER_BYTES)
+  // Every step exactly once, the newest in the first piece, each piece in order.
+  assert.deepEqual(pieces.slice().reverse().flat().map((s) => s.id), trace.spans.map((s) => s.id))
+  assert.equal(pieces[0][pieces[0].length - 1].id, 'toolu_2999')
+  // A short trace stays whole.
+  assert.equal(splitSpans({ spans: [step(1), step(2)] }).length, 1)
+  assert.deepEqual(splitSpans({ spans: [] }), [[]])
+})
+
+test('sends a trace over 1 MiB in pieces the panel puts back together', async () => {
+  const pipe = `${PIPE}-long`
+  process.env.REMORA_PIPE = pipe
+  const spans = Array.from({ length: 3000 }, (_, i) => step(i))
+  const { server } = await fakeDaemon((req) => (req.cmd === 'trace' ? { ok: true, version: 9, stats: { spans: spans.length }, session: { id: 's1' }, spans } : { ok: false }), pipe)
+  const worker = await mountWorker(main, { host: mockHost() })
+  try {
+    assert.ok(size({ spans }) > MiB, 'the trace has to be over 1 MiB for this test')
+    const first: any = await worker.request('remora.trace', { session: 's1', limit: 1e6 })
+    assert.ok(size(first) < MiB, `first answer ${size(first)} bytes`)
+    assert.equal(first.version, 9)
+    const got = [...first.spans]
+    for (let token = first.rest; token; ) {
+      const piece: any = await worker.request('remora.trace.rest', { token })
+      assert.ok(size(piece) < MiB, `piece ${size(piece)} bytes`)
+      got.push(...piece.spans)
+      token = piece.rest
+    }
+    assert.equal(got.length, spans.length)
+    assert.equal(new Set(got.map((s) => s.id)).size, spans.length)
+    // A token is good for one trace only.
+    await assert.rejects(worker.request('remora.trace.rest', { token: first.rest }), /expired/)
+  } finally {
+    await worker.deactivate()
+    server.close()
+    delete process.env.REMORA_PIPE
+  }
+})
+
+test('cuts a step with thousands of processes to fit, keeping the ones still running', () => {
+  const proc = (i: number) => ({ pid: i, exe: 'node.exe', cmdline: `node worker.js --shard ${i} ${'-'.repeat(300)}`, alive: i % 1000 === 7, orphan: false, ports: [] })
+  const detail = { span: { id: 'toolu_big', label: 'Ran npm test' }, procs: Array.from({ length: 4000 }, (_, i) => proc(i)), files: [], file_groups: [] }
+  assert.ok(size(detail) > MiB)
+  const fit = fitDetail(detail)
+  assert.ok(size(fit) <= ANSWER_BYTES, `${size(fit)} bytes`)
+  assert.equal(fit.procs_omitted, 4000 - fit.procs.length)
+  // The four still running are kept; the order stays as it was.
+  assert.deepEqual(fit.procs.filter((p) => p.alive).map((p) => p.pid), [7, 1007, 2007, 3007])
+  assert.ok(fit.procs.every((p, i) => i === 0 || p.pid > fit.procs[i - 1].pid))
+  // A detail that fits is left alone.
+  const small = { ...detail, procs: detail.procs.slice(0, 10) }
+  assert.equal(fitDetail(small), small)
 })

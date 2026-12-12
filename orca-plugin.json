@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "agent-inspector",
   "name": "Agent Inspector",
-  "version": "0.2.1",
-  "description": "See what your coding agent really did: a live trace of every step, with each tool call's process tree, CPU, memory, disk, files touched and processes left running. Windows, Linux and macOS (Apple Silicon), with nothing else to install: it downloads its open-source helper, remora, from GitHub on first use.",
+  "version": "0.2.2",
+  "description": "See what your coding agent really did: a live trace of every step, with each tool call's process tree, CPU, memory, disk, files touched and processes left running. Windows, Linux and macOS (Apple Silicon), with nothing else to install: it downloads its open-source helper, remora, on first use.",
   "repository": "https://github.com/huynhhuy1401/agent-inspector",
   "license": "MIT",
   "engines": {

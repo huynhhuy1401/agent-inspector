@@ -48,6 +48,8 @@ jobs:
           fi
       - name: No binary files, which Orca's catalog refuses
         run: bash .github/scripts/catalog-files.sh
+      - name: A description the catalog shows whole (it cuts at 300 characters)
+        run: jq -e '(.description | length) <= 300' orca-plugin.json > /dev/null || { echo "::error::orca-plugin.json's description is $(jq '.description | length' orca-plugin.json) characters; Orca's catalog shows 300"; exit 1; }
 
   build:
     name: remora (${{ matrix.target }})

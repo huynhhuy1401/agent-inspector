@@ -2,10 +2,11 @@
 // to it and, on request, asks the person's coding agent to explain a tool call. Runs in Orca's
 // plugin Node process; no build step.
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { DaemonStatus, SpanDetail } from './protocol'
+import type { DaemonStatus, SpanDetail, SpanRow } from './protocol'
 import { ask, askOk, DaemonError, startDaemon, stopDaemon } from './daemon'
 import { DownloadError, fetchBuild, planBuild, pluginRoot, removeOldCopies, type Build, type Plan } from './builds'
 import { EXPLAIN_AGENTS, explainAgent, runAgent } from './explain'
+import { fitDetail, splitSpans } from './pieces'
 import { dataDir, resolveExe } from './platform'
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -245,6 +246,34 @@ async function status(orca: OrcaWorkerApi, forceStart: boolean): Promise<DaemonS
   return { running: false, error: 'remora is not running.', hint: auto ? '' : 'Starting it automatically is turned off in Settings → Agent Inspector.' }
 }
 
+// ---------------- long traces ----------------
+
+/** The older pieces of long traces, by token, until the panel asks for them. */
+const rests = new Map<string, { pieces: SpanRow[][]; at: number }>()
+let restSeq = 0
+const REST_TTL_MS = 60_000
+
+/** A trace too big for one answer (Orca refuses answers over 1 MiB, about 2,000 steps) goes out
+ *  with its newest steps and a `rest` token; `remora.trace.rest` hands out the older ones. */
+function firstPiece<T extends { spans: SpanRow[] }>(trace: T): T & { rest?: string } {
+  const pieces = splitSpans(trace)
+  if (pieces.length === 1) return trace
+  const now = Date.now()
+  for (const [token, r] of rests) if (now - r.at > REST_TTL_MS) rests.delete(token)
+  const token = `${now}-${++restSeq}`
+  rests.set(token, { pieces: pieces.slice(1), at: now })
+  return { ...trace, spans: pieces[0], rest: token }
+}
+
+function nextPiece(token: string): { spans: SpanRow[]; rest: string | null } {
+  const r = rests.get(token)
+  if (!r) throw new DaemonError('The rest of that trace expired before the panel asked for it.', 'action_failed')
+  const spans = r.pieces.shift() ?? []
+  r.at = Date.now()
+  if (!r.pieces.length) rests.delete(token)
+  return { spans, rest: r.pieces.length ? token : null }
+}
+
 /** Asks remora; when it is not running (it quits when idle), starts it and asks again. */
 async function call<T = any>(orca: OrcaWorkerApi, req: Record<string, unknown>, timeoutMs?: number): Promise<T> {
   try {
@@ -281,6 +310,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   // What one worker remembers starts fresh with it, even when Orca reuses the module.
   planned = lastFailure = progress = null
   starting = null
+  rests.clear()
   lastStartAttempt = downloadRetryAt = lastReplace = lastWake = 0
 
   orca.panels.handle('remora.status', (input) => status(orca, input?.start === true))
@@ -296,10 +326,11 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('remora.trace', async ({ session, since, limit, model }) => {
     const v = await call(orca, { cmd: 'trace', session, since, limit: limit ?? 120, model: model ?? true })
-    return v.unchanged ? { unchanged: true, version: v.version } : { unchanged: false, ...v }
+    return v.unchanged ? { unchanged: true, version: v.version } : { unchanged: false, ...firstPiece(v) }
   })
+  orca.panels.handle('remora.trace.rest', ({ token }) => nextPiece(token))
 
-  orca.panels.handle('remora.span', ({ session, span }) => call<SpanDetail>(orca, { cmd: 'span', session, span }))
+  orca.panels.handle('remora.span', async ({ session, span }) => fitDetail(await call<SpanDetail>(orca, { cmd: 'span', session, span })))
   orca.panels.handle('remora.procs', async ({ session }) => (await call(orca, { cmd: 'procs', session })).procs)
   orca.panels.handle('remora.files', async ({ session }) => (await call(orca, { cmd: 'files', session })).files)
 

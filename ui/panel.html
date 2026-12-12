@@ -434,6 +434,13 @@ async function refresh(force) {
     const input = { session: id, limit: full ? ALL : WINDOW, model: true };
     if (S.version !== undefined && !S.needFull) input.since = S.version; // "unchanged" if nothing moved
     const t = await request('remora.trace', input);
+    // Orca refuses an answer over 1 MiB, so a long session's trace comes in pieces: the newest steps
+    // with a `rest` token, then the older ones.
+    for (let token = t.rest; token; ) {
+      const p = await request('remora.trace.rest', { token });
+      t.spans.push(...p.spans);
+      token = p.rest;
+    }
     if (full) { S.needFull = false; S.fullTick = tickN; }
     let changed = false;
     if (!t.unchanged) {

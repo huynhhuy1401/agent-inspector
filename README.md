@@ -169,7 +169,9 @@ interface ([`daemon/src/sys`](daemon/src/sys)):
   process before its parent reaps it.
 
 The panel loads a session's whole trace once, then merges in only the newest steps every 1.5 s, so
-long sessions stay complete without re-sending everything.
+long sessions stay complete without re-sending everything. Orca refuses an answer over 1 MiB to a
+panel, so a trace longer than about 2,000 steps comes in pieces: the newest steps first, then the
+older ones.
 
 ## The remora CLI
 
@@ -222,11 +224,11 @@ Bump `version` in `orca-plugin.json` and `daemon/Cargo.toml` (then `cargo check`
 update `Cargo.lock`), push to `main`, and run the Release workflow with that version:
 
 ```powershell
-gh workflow run release.yml -f version=0.2.1
+gh workflow run release.yml -f version=0.2.2
 ```
 
 It builds remora for Windows, Linux and macOS, writes the builds' URLs, sizes and SHA-256 hashes into
-`remora-builds.json`, commits that on `main`, tags the commit `v0.2.1` (the commit Orca installs) and
+`remora-builds.json`, commits that on `main`, tags the commit `v0.2.2` (the commit Orca installs) and
 publishes a GitHub release with the builds, which is where the plugin downloads them from. Orca's
 plugin directory picks up the tag within about 40 minutes. Run it with `-f publish=false` to only
 build and check the binaries.

@@ -141,15 +141,34 @@ fn run() {
     });
     fs::create_dir_all(agent_exe.parent().unwrap()).unwrap();
     fs::copy(std::env::current_exe().unwrap(), &agent_exe).unwrap();
+    let go = tmp.join("go");
     let agent = Command::new(&agent_exe)
         .args(["--fake-agent", &format!("--resume={SESSION}")])
         .env("REMORA_E2E_TRANSCRIPT", &transcript)
+        .env("REMORA_E2E_GO", &go)
         .spawn()
         .expect("start the fake agent");
+    let agent_pid = agent.id();
     let mut agent = Guard {
         child: agent,
         endpoint: None,
     };
+
+    // The daemon follows an agent's children closely (and so catches a short-lived one) only once
+    // it has taken the process for an agent. A fixed wait for that was too short on a busy CI
+    // runner, so the fake agent starts its tool call when the daemon lists it.
+    wait_for(
+        "the daemon to see the fake agent",
+        Duration::from_secs(30),
+        || {
+            let status = rpc(&endpoint, json!({ "cmd": "status" }))?;
+            let agents = status["agents"].as_array()?;
+            agents.iter().any(|a| a["pid"] == agent_pid).then_some(())
+        },
+    );
+    // Linux and macOS: the 5 ms tree scan picks up a new agent within about 100 ms.
+    std::thread::sleep(Duration::from_millis(300));
+    fs::write(&go, "go").unwrap();
 
     // The daemon has to recognise the agent, see its child process, pin it on the open tool call,
     // and notice that it exited.
@@ -218,8 +237,16 @@ fn run() {
 fn fake_agent() {
     let transcript =
         PathBuf::from(std::env::var_os("REMORA_E2E_TRANSCRIPT").expect("transcript path"));
-    // The daemon samples every 150 ms; let it take this process for an agent before the child starts.
-    std::thread::sleep(Duration::from_millis(1500));
+    // The test says go once the daemon has taken this process for an agent.
+    let go = PathBuf::from(std::env::var_os("REMORA_E2E_GO").expect("go file path"));
+    let waiting = Instant::now();
+    while !go.exists() {
+        assert!(
+            waiting.elapsed() < Duration::from_secs(60),
+            "the test never said go"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     // A process too short for polling to see: it exits in a few milliseconds.
     let quick = if cfg!(windows) {
         Command::new("cmd").args(["/c", "exit 3"]).status()
