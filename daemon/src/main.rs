@@ -208,21 +208,30 @@ fn cmd_sessions(n: usize) -> i32 {
         }
     };
     for s in v["sessions"].as_array().into_iter().flatten() {
-        println!(
-            "{} {}  {:>4} spans {:>3} err  {:<10} {}",
-            if s["live"].as_bool() == Some(true) {
-                "●"
-            } else {
-                " "
-            },
-            &s["id"].as_str().unwrap_or("")[..8],
-            s["spans"],
-            s["errors"],
-            ago(s["last_ms"].as_i64().unwrap_or(0)),
-            s["title"].as_str().or(s["cwd"].as_str()).unwrap_or(""),
-        );
+        println!("{}", session_line(s));
     }
     0
+}
+
+/// One row of `remora sessions`. A session remora hasn't loaded has no counts until something
+/// opens it (`remora tail`, or the plugin's panel).
+fn session_line(s: &Value) -> String {
+    let counts = match (s["spans"].as_u64(), s["errors"].as_u64()) {
+        (Some(spans), Some(errors)) => format!("{spans:>4} spans {errors:>3} err"),
+        _ => "not loaded".into(),
+    };
+    // Any `.jsonl` file is listed, so the id need not be a UUID: cut it by characters, not bytes.
+    let id: String = s["id"].as_str().unwrap_or("").chars().take(8).collect();
+    format!(
+        "{} {id:<8}  {counts:<18}  {:<10} {}",
+        if s["live"].as_bool() == Some(true) {
+            "●"
+        } else {
+            " "
+        },
+        ago(s["last_ms"].as_i64().unwrap_or(0)),
+        s["title"].as_str().or(s["cwd"].as_str()).unwrap_or(""),
+    )
 }
 
 // ---------------- tail ----------------
@@ -528,6 +537,30 @@ mod tests {
         assert_eq!(idle_exit(&args("daemon --idle-exit 0")), None);
         assert_eq!(daemon_args(Some(600)), ["daemon", "--idle-exit", "600"]);
         assert_eq!(daemon_args(None), ["daemon"]);
+    }
+
+    #[test]
+    fn lists_sessions_not_loaded_without_counts() {
+        let now = state::now_ms();
+        let loaded = json!({ "id": "9096aaba-67c3-4ee7-8d8f-a29bcfef13af", "live": true,
+            "spans": 3112, "errors": 34, "last_ms": now, "title": "System programming" });
+        assert_eq!(
+            session_line(&loaded),
+            "● 9096aaba  3112 spans  34 err  0s ago     System programming"
+        );
+        let unloaded = json!({ "id": "6538ba32-0000-4000-8000-000000000000", "live": false,
+            "spans": null, "errors": null, "loaded": false, "last_ms": now - 3 * 86_400_000,
+            "title": null, "cwd": "C:\\work\\app" });
+        assert_eq!(
+            session_line(&unloaded),
+            "  6538ba32  not loaded          3d ago     C:\\work\\app"
+        );
+        // Any transcript on disk is listed, whatever its file is called.
+        let odd = json!({ "id": "ñotes", "spans": null, "last_ms": now, "title": "notes" });
+        assert_eq!(
+            session_line(&odd),
+            "  ñotes     not loaded          0s ago     notes"
+        );
     }
 
     #[test]

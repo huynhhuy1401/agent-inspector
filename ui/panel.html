@@ -2,8 +2,9 @@
 <!--
   Agent Inspector's panel. One page serves as both the right-sidebar panel and the custom editor
   behind Agent Inspector's own tab. The layout is a trace: one line per step, newest turn first,
-  with an overview strip, search and filters on top, and an inspector for the selected step
-  (docked on the right in the tab, sliding in over the list in the sidebar). It follows Orca's
+  with a summary, search and filters on top, and an inspector for the selected step or the
+  session's statistics (docked on the right in the tab, where statistics show until a step is
+  picked; sliding in over the list in the sidebar). It follows Orca's
   own tokens, Geist, Lucide icons and colour for status only. Data comes from the remora daemon.
   Opened in a plain browser it shows demo data; add ?layout=tab to preview the tab.
 -->
@@ -138,6 +139,10 @@ button.st:hover { text-decoration: underline; text-decoration-color: var(--rm-li
 .dot.dk { background: var(--rm-text-2); margin-left: 2px; }
 .res { display: flex; flex-wrap: wrap; gap: 0 12px; font-size: 12px; line-height: 20px; color: var(--rm-text-2); font-variant-numeric: tabular-nums; }
 .res em { font-style: normal; color: var(--rm-text-3); margin-right: 4px; }
+/* the numbers row is one button: it opens Statistics */
+button.res { position: relative; width: calc(100% + 16px); margin: 2px -8px 0; padding: 2px 30px 2px 8px; border-radius: var(--rm-r-md); transition: background-color 120ms var(--ease); }
+button.res:hover { background: var(--rm-hover); }
+.res-go { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); color: var(--rm-text-3); }
 
 /* ---------- toolbar ---------- */
 .bar { position: sticky; top: 0; z-index: 4; background: var(--surface); border-bottom: 1px solid var(--rm-line); padding: 8px var(--gut); display: flex; flex-direction: column; gap: 6px; }
@@ -157,6 +162,7 @@ button.st:hover { text-decoration: underline; text-decoration-color: var(--rm-li
 
 /* ---------- turns and step rows ---------- */
 .turn + .turn { border-top: 1px solid var(--rm-line); }
+.turn { scroll-margin-top: var(--bar-h, 0px); }
 .th { display: flex; align-items: flex-start; padding: 8px var(--gut) 6px; cursor: pointer; background: var(--surface); }
 .turn > .th { position: sticky; top: var(--bar-h, 0px); z-index: 3; }
 .tw { width: 20px; height: 20px; flex: none; display: grid; place-items: center; color: var(--rm-text-3); }
@@ -266,6 +272,34 @@ button.st:hover { text-decoration: underline; text-decoration-color: var(--rm-li
 .code .k { color: var(--rm-text-2); }
 .dk-empty { margin: auto; padding: 24px; max-width: 280px; display: grid; gap: 8px; justify-items: center; text-align: center; font-size: 12px; line-height: 16px; color: var(--rm-text-3); }
 
+/* statistics: four column charts sharing one turn axis, then time by kind and the slowest steps */
+.dk-b.stats { padding-top: 4px; }
+.stat-sec { padding: 4px 0 12px; }
+.stat-sec + .stat-sec { border-top: 1px solid var(--rm-line); padding-top: 12px; }
+.stat-h { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 12px; line-height: 16px; white-space: nowrap; }
+.stat-h b { font-weight: 600; }
+.stat-h span { color: var(--rm-text-3); overflow: hidden; text-overflow: ellipsis; }
+.stat-sm { position: relative; cursor: pointer; border-radius: var(--rm-r-sm); }
+.stat-ml { display: flex; justify-content: space-between; gap: 8px; height: 16px; margin: 6px 0 2px; font-size: 12px; line-height: 16px; }
+.stat-ml span { color: var(--rm-text-2); }
+.stat-ml b { font-weight: 500; font-variant-numeric: tabular-nums; }
+.stat-sm svg { overflow: visible; }
+.stat-ax { font: 400 10px var(--rm-font); fill: var(--rm-text-3); font-variant-numeric: tabular-nums; }
+.stat-dl { font: 500 10px var(--rm-font); fill: var(--rm-text-2); font-variant-numeric: tabular-nums; }
+.stat-leg { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 11px; line-height: 16px; color: var(--rm-text-3); }
+.stat-tip { position: absolute; top: 20px; width: 200px; padding: 6px 8px; background: var(--rm-raised); border: 1px solid var(--rm-line-strong); border-radius: var(--rm-r-md); box-shadow: 0 10px 30px rgba(0, 0, 0, .35); font-size: 12px; line-height: 17px; z-index: 5; pointer-events: none; }
+.stat-tt { color: var(--rm-text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-bottom: 3px; }
+.stat-tr { display: flex; justify-content: space-between; gap: 8px; color: var(--rm-text-3); }
+.stat-tr b { font-weight: 600; color: var(--rm-text); font-variant-numeric: tabular-nums; }
+.stat-tr .tx-e { font-weight: 400; }
+.stat-kinds { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content max-content; align-items: center; gap: 4px 8px; font-size: 12px; line-height: 20px; }
+.stat-kinds > span { white-space: nowrap; }
+.stat-kt i { display: block; height: 6px; min-width: 2px; border-radius: 0 3px 3px 0; background: var(--rm-bar); }
+.stat-kf { display: inline-flex; align-items: center; gap: 6px; color: var(--rm-text-3); }
+.stat-slow .row { margin: 0 -8px; cursor: pointer; }
+.stat-sb { height: 3px; margin: -2px 0 4px 20px; }
+.stat-sb i { display: block; height: 3px; min-width: 2px; border-radius: 0 2px 2px 0; background: var(--rm-bar); }
+
 /* explain */
 .ex-idle { margin: 0 0 8px; font-size: 12px; line-height: 16px; color: var(--rm-text-2); max-width: 68ch; }
 .ex-foot { margin: 12px 0 0; font-size: 11px; line-height: 16px; color: var(--rm-text-3); }
@@ -285,12 +319,7 @@ button.st:hover { text-decoration: underline; text-decoration-color: var(--rm-li
 .blank b { font: 600 13px/20px var(--rm-font); }
 .blank p { margin: 0 0 8px; font-size: 12px; line-height: 16px; color: var(--rm-text-2); max-width: 52ch; overflow-wrap: anywhere; }
 
-/* overview strip and toast */
-.strip { position: relative; height: 16px; margin-top: 8px; cursor: pointer; }
-.strip i { position: absolute; top: 4px; width: 2px; height: 8px; border-radius: 1px; background: var(--rm-bar); }
-.strip i.se { top: 0; height: 16px; background: var(--rm-danger); }
-.strip i.sw { top: 0; height: 16px; background: var(--rm-warn); }
-.strip i.ss { top: 0; height: 16px; background: var(--rm-text); }
+/* toast */
 .toast { position: absolute; left: 50%; bottom: 16px; transform: translate(-50%, 8px); opacity: 0; pointer-events: none; z-index: 60; max-width: calc(100% - 32px); padding: 6px 12px; border-radius: var(--rm-r-lg); background: var(--rm-raised); color: var(--rm-text); border: 1px solid var(--rm-line-strong); box-shadow: 0 8px 24px rgba(0, 0, 0, .35); font-size: 12px; line-height: 16px; transition: opacity 200ms cubic-bezier(0, 0, 0, 1), transform 200ms cubic-bezier(0, 0, 0, 1); }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 
@@ -368,6 +397,7 @@ const L = {
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   branch: '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+  chart: '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
 };
 const ico = (n, s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${L[n] || L.wrench}</svg>`;
 const spin = (s = 14) => `<svg class="spin" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${L.loader}</svg>`;
@@ -421,8 +451,9 @@ async function request(name, input, timeoutMs) {
 const S = {
   status: null, sessions: [], focused: [], pick: FOLLOW, trace: null, version: undefined, traceId: null, isTab: false,
   q: '', filter: 'all', sel: null, dockOpen: false, tab: 'summary',
+  stats: false, statHover: null, statsTop: 0, // Statistics open in the sidebar's inspector, the turn hovered, its scroll
   open: new Set(), shut: new Set(), // subagents shown expanded, turns folded away
-  detail: new Map(), confirm: null, explain: new Map(), aiLabel: 'Claude Code', err: null, stripIds: [],
+  detail: new Map(), confirm: null, explain: new Map(), aiLabel: 'Claude Code', err: null,
   spans: new Map(), needFull: true, fullTick: 0, // every step of the session, by id (see refresh)
 };
 try { const v = JSON.parse(localStorage.getItem('remora.ui') || '{}'); S.pick = v.pick || FOLLOW; S.filter = v.filter || 'all'; } catch {}
@@ -456,7 +487,7 @@ async function refresh(force) {
     const id = currentSession();
     if (!id) { render(); return; }
     if (id !== S.traceId) {
-      S.traceId = id; S.version = undefined; S.trace = null; S.sel = null; S.dockOpen = false;
+      S.traceId = id; S.version = undefined; S.trace = null; S.sel = null; S.dockOpen = false; S.stats = false; S.statHover = null;
       S.detail.clear(); S.open.clear(); S.shut.clear(); S.spans.clear(); S.needFull = true;
     }
     const full = S.needFull || tickN - S.fullTick >= FULL_EVERY;
@@ -547,11 +578,16 @@ function procOrder(procs) {
   roots.forEach((r) => walk(r, 0));
   return out;
 }
+/** The stretches of time with steps running, gaps of up to a minute between steps included. */
+function busyBlocks(spans, now) {
+  const iv = spans.map((s) => [s.start_ms, s.end_ms ?? now]).sort((a, b) => a[0] - b[0]), blocks = [];
+  for (const [a, b] of iv) { const last = blocks[blocks.length - 1]; if (last && a <= last[1] + 60000) last[1] = Math.max(last[1], b); else blocks.push([a, b]); }
+  return blocks;
+}
 /** The time axis behind one turn's timing bars, with idle stretches (over a minute with nothing
  *  running) folded out, so waiting for the person does not squash the work into a sliver. */
 function foldScale(spans, now) {
-  const iv = spans.map((s) => [s.start_ms, s.end_ms ?? now]).sort((a, b) => a[0] - b[0]), blocks = [];
-  for (const [a, b] of iv) { const last = blocks[blocks.length - 1]; if (last && a <= last[1] + 60000) last[1] = Math.max(last[1], b); else blocks.push([a, b]); }
+  const blocks = busyBlocks(spans, now);
   if (!blocks.length) blocks.push([now - 1000, now]);
   let x = 0;
   const seg = blocks.map(([a, b]) => { const s = { a, b, x0: x }; x += Math.max(b - a, 1); return s; });
@@ -652,7 +688,7 @@ function statusLine(t) {
 function resLine(t) {
   const st = t.stats;
   const r = [['CPU', dur(st.tool_cpu_ms)], ['Peak', bytes(st.peak_ram)], ['Procs', num(st.procs)], ['Files', num(st.files)], ['Tokens', num(st.tokens_in + st.tokens_out)]];
-  return `<div class="res">${r.map(([k, v]) => `<span><em>${k}</em>${v}</span>`).join('')}</div>`;
+  return `<button class="res" data-a="stats" title="Statistics">${r.map(([k, v]) => `<span><em>${k}</em>${v}</span>`).join('')}<span class="res-go">${ico('right')}</span></button>`;
 }
 function turnHead(tn, lastI) {
   const live = tn.running && tn.i === lastI && S.trace.session.live;
@@ -739,6 +775,170 @@ function stepDetail(s) {
     <div class="dk-b" data-key="${esc(s.id)}:${S.tab}">${body}</div>`;
 }
 
+// ---------------- statistics ----------------
+// The numbers row opens Statistics in the inspector (in the tab it fills the right column until a
+// step is picked). Four column charts share one turn axis: working time, tokens, CPU and processes
+// for each turn; hovering a turn shows it in all four, a click opens it in the list. Then the time
+// by kind of step, and the slowest steps. Time the agent spent waiting for the person (a question,
+// a plan to approve) is not working time.
+const WAIT = /^(AskUserQuestion|ExitPlanMode)$/;
+const waits = (s) => s.kind === 'tool' && WAIT.test(s.name);
+const sumOf = (xs, f) => xs.reduce((a, x) => a + f(x), 0);
+const busyMs = (spans, now) => sumOf(busyBlocks(spans.filter((s) => !waits(s)), now), ([a, b]) => b - a);
+function kindOf(s) {
+  if (s.kind === 'model') return 'Model';
+  const n = s.name;
+  if (/^(Bash|PowerShell|BashOutput|Monitor|KillShell)$/.test(n)) return 'Commands';
+  if (/^(Edit|MultiEdit|NotebookEdit|Write)$/.test(n)) return 'Edits';
+  if (n === 'Read') return 'Reads';
+  if (/^(Grep|Glob|LSP|ToolSearch)$/.test(n)) return 'Searches';
+  if (/^(WebSearch|WebFetch)$/.test(n)) return 'Web';
+  if (/^(Agent|Task)$/.test(n)) return 'Subagents';
+  return 'Other';
+}
+let SM = null; // the statistics on screen, which the charts are drawn and hovered from
+function statsModel(t) {
+  const now = t.now_ms, st = t.stats;
+  const ts = turns(t).filter((tn) => tn.spans.length).map((tn) => ({
+    i: tn.i, text: tn.text.split('\n')[0], calls: tn.tools, failed: tn.errors,
+    work: busyMs(tn.spans, now), wait: sumOf(tn.spans.filter(waits), elapsed),
+    tokens: sumOf(tn.spans, (s) => s.tokens_in + s.tokens_out), cpu: sumOf(tn.spans, (s) => s.os.cpu_ms), procs: sumOf(tn.spans, (s) => s.os.procs),
+  }));
+  const kinds = new Map();
+  for (const s of t.spans) {
+    if (waits(s)) continue;
+    const k = kindOf(s), v = kinds.get(k) || { name: k, ms: 0, failed: 0 };
+    v.ms += elapsed(s); v.failed += s.is_error ? 1 : 0;
+    kinds.set(k, v);
+  }
+  return {
+    turns: ts, wait: sumOf(t.spans.filter(waits), elapsed),
+    // Totals: working time adds up the columns; the rest are the numbers on the row that opened this.
+    charts: [
+      { key: 'work', label: 'Working time', f: dur, total: dur(sumOf(ts, (x) => x.work)), dots: true },
+      { key: 'tokens', label: 'Tokens', f: num, total: num(st.tokens_in + st.tokens_out) },
+      { key: 'cpu', label: 'CPU', f: dur, total: dur(st.tool_cpu_ms) },
+      { key: 'procs', label: 'Processes started', f: num, total: num(st.procs) },
+    ],
+    kinds: [...kinds.values()].filter((k) => k.ms > 0).sort((a, b) => b.ms - a.ms),
+    slow: t.spans.filter((s) => s.kind === 'tool' && !waits(s)).sort((a, b) => elapsed(b) - elapsed(a)).slice(0, 5),
+  };
+}
+const PLOT = 40, AXIS = 16, headroom = (c) => (c.dots ? 16 : 14); // px: columns, turn numbers, room above
+function statsHtml(t) {
+  const m = SM = statsModel(t), n = m.turns.length, title = t.session.title || 'Untitled session';
+  const head = `<div class="dk-h"><button class="ib back" data-a="close" aria-label="Back" title="Back (Esc)">${ico('left', 16)}</button><span class="gl">${ico('chart', 16)}</span>
+    <div class="dk-t"><div class="dk-title">Statistics</div><div class="dk-sub" title="${esc(title)}">${esc(title)} · ${n} turn${n === 1 ? '' : 's'}</div></div></div>`;
+  if (!n) return `${head}<div class="dk-b stats" data-key="stats"><p class="small t3">No steps yet.</p></div>`;
+  const h = sumOf(m.charts, (c) => 24 + headroom(c) + PLOT) + AXIS; // fixed, so drawing the charts moves nothing
+  const kmax = m.kinds[0]?.ms || 1, smax = Math.max(1, ...m.slow.map(elapsed));
+  return `${head}<div class="dk-b stats" data-key="stats">
+    <section class="stat-sec"><div class="stat-h"><b>By turn</b>${m.wait ? `<span title="Time questions and plans waited for your answer">Not counting ${dur(m.wait)} waiting for you</span>` : ''}</div>
+      <div class="stat-sm" data-a="statturn" tabindex="0" role="group" aria-label="Working time, tokens, CPU and processes by turn. Left and right arrows move between turns, Enter opens one." style="height:${h}px"></div>
+      ${m.turns.some((x) => x.failed) ? '<div class="stat-leg"><i class="dot de"></i>Turn with failed steps</div>' : ''}</section>
+    <section class="stat-sec"><div class="stat-h"><b>Time by kind of step</b></div>
+      <div class="stat-kinds">${m.kinds.map((k) => `<span class="t2">${k.name}</span><span class="stat-kt"><i style="width:${(k.ms / kmax * 100).toFixed(1)}%"></i></span><span class="num r">${dur(k.ms)}</span><span class="stat-kf">${k.failed ? `<i class="dot de"></i>${num(k.failed)} failed` : ''}</span>`).join('')}</div></section>
+    <section class="stat-sec stat-slow"><div class="stat-h"><b>Slowest steps</b></div>
+      ${m.slow.map((s) => `<div class="row" data-a="statstep" data-id="${esc(s.id)}" title="${esc(titleOf(s))}">${glyph(s)}<span class="tx">${stepText(s)}</span>${durHtml(s)}</div><div class="stat-sb"><i style="width:${(elapsed(s) / smax * 100).toFixed(1)}%"></i></div>`).join('')}</section>
+  </div>`;
+}
+const fx = (v) => +v.toFixed(1);
+/** A column with a rounded top and a square foot on the baseline. */
+function colPath(x, y, w, h) {
+  const r = Math.min(2, w / 2, h);
+  return `M${fx(x)},${fx(y + h)}V${fx(y + r)}Q${fx(x)},${fx(y)} ${fx(x + r)},${fx(y)}H${fx(x + w - r)}Q${fx(x + w)},${fx(y)} ${fx(x + w)},${fx(y + r)}V${fx(y + h)}Z`;
+}
+function axisLabels(T, slot, W, y) {
+  const n = T.length, every = [1, 2, 5, 10, 20, 50, 100, 200, 500].find((v) => v * slot >= 80) || 1000;
+  const out = [`<text x="0" y="${y}" class="stat-ax">Turn ${T[0].i}</text>`];
+  if (n > 1) out.push(`<text x="${W}" y="${y}" text-anchor="end" class="stat-ax">${T[n - 1].i}</text>`);
+  let lastX = 0;
+  for (let k = 1; k < n - 1; k++) {
+    if (Math.floor(T[k].i / every) === Math.floor(T[k - 1].i / every)) continue; // the first turn past each multiple
+    const x = k * slot + slot / 2;
+    if (x < 56 || x > W - 32 || x - lastX < 40) continue; // clear of the other labels
+    out.push(`<text x="${fx(x)}" y="${y}" text-anchor="middle" class="stat-ax">${T[k].i}</text>`);
+    lastX = x;
+  }
+  return out.join('');
+}
+function tipHtml(x, k, slot, W) {
+  const TW = 200, cx = k * slot;
+  // Beside the turn, on the side with room, so it never covers the turn's own columns.
+  const left = Math.max(0, Math.min(W - TW, cx + slot / 2 > W / 2 ? cx - TW - 8 : cx + slot + 8));
+  const rows = [['Working time', dur(x.work)]];
+  if (x.wait) rows.push(['Waiting for you', dur(x.wait)]);
+  rows.push(['Tokens', num(x.tokens)], ['CPU', dur(x.cpu)], ['Processes', num(x.procs)], ['Calls', `${num(x.calls)}${x.failed ? ` <span class="tx-e">· ${num(x.failed)} failed</span>` : ''}`]);
+  return `<div class="stat-tip" style="left:${Math.round(left)}px"><div class="stat-tt"><span class="t3">Turn ${x.i}</span> ${esc(x.text)}</div>${rows.map(([a, b]) => `<div class="stat-tr"><span>${a}</span><b>${b}</b></div>`).join('')}</div>`;
+}
+/** Draws the charts at the width they have: SVG in pixels, so text and corners never stretch. */
+function drawCharts() {
+  const box = $('dock').querySelector('.stat-sm');
+  if (!box || !SM) return;
+  const W = box.clientWidth, T = SM.turns, n = T.length;
+  if (!W || !n) return;
+  SM.w = W;
+  const slot = W / n, bw = Math.max(1, Math.min(24, slot - (slot >= 6 ? 2 : slot >= 3 ? 1 : 0)));
+  const hk = T.findIndex((x) => x.i === S.statHover);
+  let html = '';
+  SM.charts.forEach((c, j) => {
+    const last = j === SM.charts.length - 1, top = headroom(c), base = top + PLOT, H = base + (last ? AXIS : 0);
+    const vals = T.map((x) => x[c.key]), max = Math.max(...vals), mk = vals.indexOf(max);
+    const yOf = (v) => base - (v > 0 ? Math.max(1, v / max * PLOT) : 0); // 1 px at least, so small is not none
+    let s = hk >= 0 ? `<rect x="${fx(hk * slot)}" y="0" width="${fx(slot)}" height="${base}" rx="2" fill="var(--rm-hover)"/>` : '';
+    s += `<line x1="0" x2="${W}" y1="${base + 0.5}" y2="${base + 0.5}" stroke="var(--rm-line)"/>`;
+    T.forEach((x, k) => {
+      const v = vals[k], y = yOf(v), bx = k * slot + (slot - bw) / 2;
+      if (v > 0) s += `<path d="${colPath(bx, y, bw, base - y)}" fill="${k === hk ? 'var(--rm-text)' : 'var(--rm-bar)'}"/>`;
+      if (c.dots && x.failed) s += `<circle cx="${fx(bx + bw / 2)}" cy="${fx(y - 6)}" r="3" fill="var(--rm-danger)" stroke="var(--surface)" stroke-width="2"/>`;
+    });
+    // The tallest column carries its value (beside its failure dot when it has one), unless the
+    // tooltip is up: it gives the values, and would cover the label in part.
+    if (max > 0 && hk < 0) {
+      const xm = mk * slot + slot / 2;
+      let x = xm, y = top - 4, a = 'middle';
+      if (c.dots && T[mk].failed) { y = top - 2.5; x = xm + 7; a = 'start'; if (x + 48 > W) { x = xm - 7; a = 'end'; } }
+      else if (xm < 24) { x = 0; a = 'start'; } else if (xm > W - 24) { x = W; a = 'end'; }
+      s += `<text x="${fx(x)}" y="${fx(y)}" text-anchor="${a}" class="stat-dl">${esc(c.f(max))}</text>`;
+    }
+    if (last) s += axisLabels(T, slot, W, H - 3);
+    html += `<div class="stat-ml"><span>${c.label}</span><b>${c.total}</b></div><svg width="${W}" height="${H}" role="img" aria-label="${c.label} by turn">${s}</svg>`;
+  });
+  if (hk >= 0) html += tipHtml(T[hk], hk, slot, W);
+  box.innerHTML = html;
+}
+function turnAt(box, clientX) {
+  const T = SM?.turns || [];
+  if (!T.length || !box.clientWidth) return null;
+  const k = Math.floor((clientX - box.getBoundingClientRect().left) / (box.clientWidth / T.length));
+  return T[Math.max(0, Math.min(T.length - 1, k))].i;
+}
+function hoverTurn(i) { if (i !== S.statHover) { S.statHover = i; drawCharts(); } }
+function statKey(key) {
+  const T = SM?.turns || [];
+  if (!T.length) return;
+  const k = T.findIndex((x) => x.i === S.statHover);
+  if (key === 'Enter' || key === ' ') { if (k >= 0) openTurn(T[k].i); return; }
+  const to = key === 'Home' ? 0 : key === 'End' || k < 0 ? T.length - 1 : Math.max(0, Math.min(T.length - 1, k + (key === 'ArrowLeft' ? -1 : 1)));
+  hoverTurn(T[to].i);
+}
+function openStats() {
+  S.sel = null; S.stats = true; S.statsTop = 0; S.statHover = null;
+  if (!S.isTab) S.dockOpen = true;
+  render();
+}
+/** Shows a turn in the list, open and scrolled to; in the sidebar, Statistics slides away first. */
+function openTurn(i) {
+  S.shut.delete(i);
+  if (!S.isTab) {
+    S.dockOpen = false; S.statHover = null;
+    setTimeout(() => { if (!S.dockOpen) { S.sel = null; S.stats = false; } }, 220); // after the slide-out
+  }
+  render();
+  if (!$(`turn-${i}`) && (S.filter !== 'all' || S.q)) { S.filter = 'all'; S.q = ''; $('q').value = ''; save(); render(); } // a filter hid it
+  $(`turn-${i}`)?.scrollIntoView({ block: 'start' });
+}
+
 // ---------------- the trace ----------------
 let CUR = null; // the folded time scale of the turn whose rows are being drawn (for timing bars)
 function tbar(s) {
@@ -756,25 +956,6 @@ function aRow(s, kids, lvl) {
   if (ch.length && open) h += `<div class="nest" style="--lvl:${lvl + 1}">${ch.map((c) => aRow(c, kids, lvl + 1)).join('')}</div>`;
   return h;
 }
-function stripHtml(t) {
-  // One 2 px tick per step (or per bucket of steps when there are more steps than room), the
-  // most important step of a bucket winning: selected, then failed, then left running.
-  const list = t.spans.filter(shown).sort((a, b) => a.start_ms - b.start_ms), n = list.length;
-  S.stripIds = [];
-  if (n < 2) return '';
-  const W = Math.max(200, ($('sum')?.clientWidth || 400) - 24), B = Math.min(n, Math.floor(W / 3));
-  const rank = (s) => (S.sel === s.id ? 3 : s.is_error ? 2 : s.os.orphans ? 1 : 0);
-  let h = '';
-  for (let b = 0; b < B; b++) {
-    const from = Math.floor(b * n / B), to = Math.max(from + 1, Math.floor((b + 1) * n / B));
-    let best = list[from];
-    for (let k = from; k < to; k++) if (rank(list[k]) > rank(best)) best = list[k];
-    S.stripIds.push(best.id);
-    const c = ['', 'sw', 'se', 'ss'][rank(best)];
-    h += `<i${c ? ` class="${c}"` : ''} style="left:${(b / B * 100).toFixed(3)}%"></i>`;
-  }
-  return `<div class="strip" data-a="strip" role="img" aria-label="${n} steps in order; click one to jump to it">${h}</div>`;
-}
 function filterTabs(t) {
   const sp = t.spans.filter(shown), now = t.now_ms;
   const n = { all: sp.length, errors: sp.filter((s) => s.is_error).length, slow: sp.filter((s) => (s.end_ms ?? now) - s.start_ms > 5000).length, os: sp.filter((s) => s.os.procs || s.os.files || s.os.orphans).length };
@@ -783,7 +964,7 @@ function filterTabs(t) {
 }
 function renderTrace() {
   const t = S.trace;
-  $('sum').innerHTML = statusLine(t) + resLine(t) + stripHtml(t);
+  $('sum').innerHTML = statusLine(t) + resLine(t);
   $('ftabs').innerHTML = filterTabs(t);
   const ts = turns(t), lastI = ts.length ? ts[ts.length - 1].i : 0;
   let html = '';
@@ -926,8 +1107,11 @@ function pickSession(v) {
 function dockHtml() {
   const s = S.sel && spanById(S.sel);
   if (s) return stepDetail(s);
+  if (S.isTab || S.stats) return statsHtml(S.trace);
   return '<div class="dk-empty"><span>Select a step to see its processes, files, input and output.</span><span><kbd>j</kbd> <kbd>k</kbd> move · <kbd>Esc</kbd> closes</span></div>';
 }
+// Redraws the charts when their width changes: the tab resized, or a scroll bar came or went.
+const chartSize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { const b = $('dock').querySelector('.stat-sm'); if (b && b.clientWidth !== SM?.w) drawCharts(); }) : null;
 function renderDock() {
   const dock = $('dock');
   RM.classList.toggle('has-dock', S.isTab && !!S.trace);
@@ -935,9 +1119,14 @@ function renderDock() {
   if (!S.trace) return;
   if (!S.isTab && !S.dockOpen) return; // keep the old content while it slides out
   const prev = dock.querySelector('.dk-b'), key = prev?.dataset.key, top = prev?.scrollTop || 0;
+  if (key === 'stats') S.statsTop = top;
+  const refocus = !!document.activeElement?.classList.contains('stat-sm');
   dock.innerHTML = dockHtml();
-  const nb = dock.querySelector('.dk-b');
+  const nb = dock.querySelector('.dk-b'), box = dock.querySelector('.stat-sm');
+  chartSize?.disconnect();
+  if (box) { drawCharts(); chartSize?.observe(box); if (refocus) box.focus({ preventScroll: true }); }
   if (nb && key && nb.dataset.key === key) nb.scrollTop = top;
+  else if (nb?.dataset.key === 'stats') nb.scrollTop = S.statsTop; // back from a step opened here
 }
 
 // ---------------- interaction ----------------
@@ -949,11 +1138,12 @@ async function selectStep(id) {
   renderDock();
 }
 function closeDock() {
-  if (!S.dockOpen && !S.sel) return;
+  // A step opened from Statistics goes back to it, as does any step in the tab.
+  if (S.sel && (S.isTab || S.stats)) { S.sel = null; render(); return; }
+  if (!S.dockOpen) return;
   S.dockOpen = false;
-  if (S.isTab) { S.sel = null; render(); return; }
   render();
-  setTimeout(() => { if (!S.dockOpen) { S.sel = null; render(); } }, 220); // after the slide-out
+  setTimeout(() => { if (!S.dockOpen) { S.sel = null; S.stats = false; render(); } }, 220); // after the slide-out
 }
 function stepNav(dir) {
   const ids = [...document.querySelectorAll('#list [data-a="sel"]')].map((e) => e.dataset.id);
@@ -961,18 +1151,6 @@ function stepNav(dir) {
   const i = ids.indexOf(S.sel), n = ids[Math.max(0, Math.min(ids.length - 1, i < 0 ? 0 : i + dir))];
   selectStep(n);
   requestAnimationFrame(() => document.querySelector(`#list [data-id="${CSS.escape(n)}"]`)?.scrollIntoView({ block: 'nearest' }));
-}
-function stripClick(e, el) {
-  const ids = S.stripIds;
-  if (!ids.length) return;
-  const r = el.getBoundingClientRect();
-  const id = ids[Math.max(0, Math.min(ids.length - 1, Math.floor((e.clientX - r.left) / r.width * ids.length)))], s = spanById(id);
-  if (!s) return;
-  if (!matches(s)) { S.filter = 'all'; S.q = ''; const q = $('q'); if (q) q.value = ''; }
-  for (const tn of turns(S.trace)) if (tn.spans.includes(s)) S.shut.delete(tn.i);
-  if (s.parent) S.open.add(s.parent);
-  selectStep(id);
-  requestAnimationFrame(() => document.querySelector(`#list [data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'center' }));
 }
 // Orca refuses a plugin.request timeout above 120 s. The worker gives the agent the same 120 s,
 // and Orca cancels the handler (which stops the agent) if the request runs out first.
@@ -1017,8 +1195,10 @@ document.addEventListener('click', async (e) => {
   if (a === 'clear') { S.filter = 'all'; S.q = ''; const q = $('q'); if (q) q.value = ''; save(); return render(); }
   if (a === 'turn') { toggle(S.shut, +el.dataset.turn); return render(); }
   if (a === 'twist') { e.stopPropagation(); toggle(S.open, id); return render(); }
-  if (a === 'sel') return selectStep(id);
-  if (a === 'strip') return stripClick(e, el);
+  if (a === 'sel') { S.stats = false; return selectStep(id); }
+  if (a === 'stats') return openStats();
+  if (a === 'statturn') { const i = turnAt(el, e.clientX); if (i != null) openTurn(i); return; }
+  if (a === 'statstep') { S.statHover = null; return selectStep(id); }
   if (a === 'tab') { S.tab = el.dataset.v; return renderDock(); }
   if (a === 'close') return closeDock();
   if (a === 'prev') return stepNav(-1);
@@ -1028,6 +1208,7 @@ document.addEventListener('click', async (e) => {
   if (a === 'ask' || a === 'out') { // from a failure block: open the step on Explain or Output
     e.stopPropagation();
     S.tab = a === 'ask' ? 'explain' : 'output';
+    S.stats = false;
     await selectStep(id);
     if (a === 'ask') explain(id);
   }
@@ -1045,11 +1226,15 @@ $('mq').addEventListener('keydown', (e) => {
 $('ml').addEventListener('mousemove', (e) => { const o = e.target.closest('.mo'); if (o && o.id !== `mo-${M.act}`) moveAct(+o.id.slice(3), false); });
 document.addEventListener('mousedown', (e) => { if (M.open && !e.target.closest('#pick')) closeMenu(false); });
 $('q').addEventListener('input', (e) => { S.q = e.target.value.trim(); render(); });
+// One hover for all the charts: the turn under the pointer, anywhere in them.
+$('dock').addEventListener('mousemove', (e) => { const box = e.target.closest('.stat-sm'); hoverTurn(box ? turnAt(box, e.clientX) : null); });
+$('dock').addEventListener('mouseleave', () => hoverTurn(null));
 document.addEventListener('keydown', (e) => {
   const tg = e.target;
   if (M.open && e.key === 'Escape') { closeMenu(); return; }
   if (tg.closest && tg.closest('input, select, textarea, [contenteditable]')) { if (e.key === 'Escape') tg.blur(); return; }
   if (e.altKey || e.ctrlKey || e.metaKey) return;
+  if (tg.classList?.contains('stat-sm') && ['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter', ' '].includes(e.key)) { e.preventDefault(); statKey(e.key); return; }
   if (e.key === '/' && $('q')) { e.preventDefault(); $('q').focus(); return; }
   if (e.key === 'j' || e.key === 'k') { stepNav(e.key === 'j' ? 1 : -1); return; }
   if (e.key === 'Escape') closeDock();

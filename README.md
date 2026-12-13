@@ -21,9 +21,12 @@ needs by itself: install the plugin, open the panel.
   last lines of their output. Steps that left processes running list them with a guarded **Kill**.
   Subagent steps fold under the call that launched them. In a wide panel each row also gets a
   timing bar, with idle gaps folded out.
-- **Summary** on top: failures and leftover processes (click either to filter), the session's CPU,
-  peak RAM, processes, files and tokens, and an overview strip with one tick per step (click a tick
-  to jump to that step).
+- **Summary** on top: failures and leftover processes (click either to filter), and the session's
+  CPU, peak RAM, processes, files and tokens.
+- **Statistics** (click the row of numbers): working time, tokens, CPU and processes for each turn,
+  as four charts on one turn axis (hover a turn to see it in all four, click it to open it in the
+  list), then the time by kind of step and the slowest steps. Time spent waiting for your answer
+  to a question or a plan is kept out of working time.
 - **Search and filters:** All, Failed, Slow (over 5 s) and Processes (touched the OS).
 - **Inspector** for the selected step (`j`/`k` to move, `Esc` to close) with these tabs:
   - Summary: status, duration, exit code, CPU, memory, disk, the error, leftover processes and the
@@ -36,7 +39,7 @@ needs by itself: install the plugin, open the panel.
     there is no API key. Failed steps also get an *Explain with AI* button in the list.
 - **Its own tab:** press *Open in tab* in the panel, or run **Agent Inspector: Open in tab** from the
   command palette. In the sidebar the inspector slides in over the list; in a tab it docks on the
-  right.
+  right, showing Statistics until you pick a step.
 
 The panel follows the agent in the workspace you're looking at. Click its title to pick any other
 Claude Code session on this computer instead: they're grouped by folder, with their branch and, for
