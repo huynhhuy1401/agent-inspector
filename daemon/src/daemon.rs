@@ -1,23 +1,29 @@
-//! The daemon: three background loops around one shared `State`, and the pipe server in front.
+//! The daemon: four background loops around one shared `State`, and the pipe server in front.
 //!
 //! - transcripts (every 300 ms): tail active session files, discover new ones every 5 s
 //! - sampler (every 150 ms): process snapshot → agents, descendants, metrics; ports every ~2 s
 //! - housekeeping (every 1 s): flush to SQLite, keep file watchers in sync, and with
 //!   `--idle-exit` quit once no agent has run and no request has come for that long
+//! - peek (every 5 s): the title, folder and branch of the sessions that are not loaded, for the
+//!   session list
 
 use crate::filewatch::{self, FileWatch};
 use crate::ipc::Listener;
 use crate::session::{self, Session};
-use crate::state::{now_ms, State};
+use crate::state::{now_ms, Known, State};
 use crate::store::Store;
 use crate::sys;
 use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Sessions modified within this window are loaded at start; older ones load on request.
 const LOAD_WINDOW_MS: i64 = 48 * 3600 * 1000;
+/// How many of the newest sessions that are not loaded get peeked at for the session list.
+const PEEK_MAX: usize = 200;
 const SAMPLE_EVERY: Duration = Duration::from_millis(150);
 const PORTS_EVERY_N_SAMPLES: u32 = 13;
 
@@ -54,7 +60,9 @@ pub fn run(idle_exit_secs: Option<u64>) -> ! {
         let t = Instant::now();
         let mut st = state.lock().unwrap();
         let cutoff = now_ms() - LOAD_WINDOW_MS;
-        for (id, project, path, mtime) in session::discover() {
+        let found = session::discover();
+        remember(&mut st, &found);
+        for (id, project, path, mtime) in found {
             if mtime >= cutoff {
                 let mut s = Session::new(id.clone(), project, path);
                 s.refresh();
@@ -84,6 +92,10 @@ pub fn run(idle_exit_secs: Option<u64>) -> ! {
     spawn("remora-housekeeping", {
         let state = state.clone();
         move || housekeeping_loop(state, store)
+    });
+    spawn("remora-peek", {
+        let state = state.clone();
+        move || peek_loop(state)
     });
 
     eprintln!("remora: listening on {}", crate::ipc::endpoint());
@@ -120,7 +132,9 @@ fn transcripts_loop(state: Arc<Mutex<State>>) {
         if last_discover.elapsed() > Duration::from_secs(5) {
             last_discover = Instant::now();
             let cutoff = now - LOAD_WINDOW_MS;
-            for (id, project, path, mtime) in session::discover() {
+            let found = session::discover();
+            remember(&mut st, &found);
+            for (id, project, path, mtime) in found {
                 if mtime >= cutoff && !st.sessions.contains_key(&id) {
                     let mut s = Session::new(id.clone(), project, path);
                     s.refresh();
@@ -128,6 +142,50 @@ fn transcripts_loop(state: Arc<Mutex<State>>) {
                 }
             }
         }
+    }
+}
+
+/// Keeps `known` in step with the transcripts on disk.
+fn remember(st: &mut State, found: &[(String, String, PathBuf, i64)]) {
+    let ids: HashSet<&str> = found.iter().map(|f| f.0.as_str()).collect();
+    st.known.retain(|id, _| ids.contains(id.as_str()));
+    for (id, project, path, mtime) in found {
+        let k = st.known.entry(id.clone()).or_insert_with(|| Known {
+            project: project.clone(),
+            path: path.clone(),
+            mtime_ms: *mtime,
+            peek: None,
+        });
+        k.mtime_ms = *mtime;
+    }
+}
+
+/// Peeks at the newest transcripts that are not loaded (see `session::peek`), and again when one
+/// changes, so the session list can offer them. The files are read outside the lock.
+fn peek_loop(state: Arc<Mutex<State>>) {
+    loop {
+        let todo: Vec<(String, PathBuf, i64)> = {
+            let st = state.lock().unwrap();
+            let mut waiting: Vec<(&String, &Known)> = st
+                .known
+                .iter()
+                .filter(|(id, _)| !st.sessions.contains_key(*id))
+                .collect();
+            waiting.sort_by_key(|(_, k)| std::cmp::Reverse(k.mtime_ms));
+            waiting
+                .into_iter()
+                .take(PEEK_MAX)
+                .filter(|(_, k)| k.peek.as_ref().is_none_or(|(at, _)| *at != k.mtime_ms))
+                .map(|(id, k)| (id.clone(), k.path.clone(), k.mtime_ms))
+                .collect()
+        };
+        for (id, path, mtime) in todo {
+            let peek = session::peek(&path).unwrap_or_default();
+            if let Some(k) = state.lock().unwrap().known.get_mut(&id) {
+                k.peek = Some((mtime, peek));
+            }
+        }
+        std::thread::sleep(Duration::from_secs(5));
     }
 }
 

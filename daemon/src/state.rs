@@ -101,6 +101,18 @@ pub struct State {
     /// Handles opened the moment a process started (see `sys::take_births`), used in place of
     /// opening by PID, which fails once a short-lived process is gone.
     pub born: HashMap<u32, ProcHandle>,
+    /// Every transcript on disk by session id, loaded or not, so the session list can offer the
+    /// ones that are not loaded too.
+    pub known: HashMap<String, Known>,
+}
+
+/// A transcript found on disk. `peek` (with the modification time it was read at) is filled in
+/// for sessions that are not loaded, and read again when the file changes.
+pub struct Known {
+    pub project: String,
+    pub path: std::path::PathBuf,
+    pub mtime_ms: i64,
+    pub peek: Option<(i64, crate::session::Peek)>,
 }
 
 pub fn now_ms() -> i64 {
@@ -498,27 +510,43 @@ impl State {
 
     // ---------- views ----------
 
+    /// The newest sessions, loaded ones with their counts and the others (`loaded: false`) as far as
+    /// a peek at their transcript tells: no step, failure or process counts until one is opened.
     pub fn sessions_view(&self, limit: usize) -> Value {
-        let mut list: Vec<&Session> = self.sessions.values().collect();
-        list.sort_by_key(|s| std::cmp::Reverse(s.parser.meta.last_ms.unwrap_or(s.mtime_ms)));
-        let rows: Vec<Value> = list
+        let last = |s: &Session| s.parser.meta.last_ms.unwrap_or(s.mtime_ms);
+        let mut loaded: Vec<&Session> = self.sessions.values().collect();
+        loaded.sort_by_key(|s| std::cmp::Reverse(last(s)));
+        let mut rows: Vec<(i64, Value)> = loaded
             .into_iter()
             .take(limit)
             .map(|s| {
                 let spans = s.spans();
                 let orphans = self.procs.values().filter(|p| p.session.as_deref() == Some(&s.id) && p.orphan && p.alive()).count();
                 let agent = self.live_agent_for(&s.id);
-                json!({
+                (last(s), json!({
                     "id": s.id, "project": s.project, "title": s.parser.meta.title, "cwd": s.parser.meta.cwd,
                     "branch": s.parser.meta.branch, "model": s.parser.meta.model,
-                    "first_ms": s.parser.meta.first_ms, "last_ms": s.parser.meta.last_ms.unwrap_or(s.mtime_ms),
+                    "first_ms": s.parser.meta.first_ms, "last_ms": last(s),
                     "live": agent.is_some(), "agent_pid": agent.map(|a| a.pid),
                     "spans": spans.len(), "errors": spans.iter().filter(|x| x.is_error).count(),
-                    "orphans": orphans, "cost_usd": s.parser.meta.cost_usd, "version": s.version,
-                })
+                    "orphans": orphans, "cost_usd": s.parser.meta.cost_usd, "version": s.version, "loaded": true,
+                }))
             })
             .collect();
-        json!({ "ok": true, "sessions": rows })
+        for (id, k) in &self.known {
+            let Some((_, p)) = k.peek.as_ref().filter(|_| !self.sessions.contains_key(id)) else {
+                continue;
+            };
+            let last = p.last_ms.unwrap_or(k.mtime_ms);
+            rows.push((last, json!({
+                "id": id, "project": k.project, "title": p.title, "cwd": p.cwd, "branch": p.branch, "model": null,
+                "first_ms": p.first_ms, "last_ms": last, "live": false, "agent_pid": null,
+                "spans": null, "errors": null, "orphans": null, "cost_usd": null, "version": 0, "loaded": false,
+            })));
+        }
+        rows.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
+        rows.truncate(limit);
+        json!({ "ok": true, "sessions": rows.into_iter().map(|(_, v)| v).collect::<Vec<_>>() })
     }
 
     fn span_os(&self, session: &str) -> HashMap<&str, SpanOs> {
@@ -820,6 +848,47 @@ mod tests {
         let mut s = State::default();
         let r = s.kill_tree(std::process::id(), 0);
         assert_eq!(r["ok"], false);
+    }
+
+    #[test]
+    fn lists_sessions_that_are_not_loaded_from_a_peek() {
+        let known = |title: Option<&str>, mtime_ms: i64, last_ms: Option<i64>, peeked: bool| {
+            let peek = crate::session::Peek {
+                title: title.map(str::to_string),
+                cwd: Some(r"C:\code\gaku".into()),
+                branch: Some("feat/core".into()),
+                first_ms: None,
+                last_ms,
+            };
+            Known {
+                project: "C--code-gaku".into(),
+                path: std::path::PathBuf::from("x.jsonl"),
+                mtime_ms,
+                peek: peeked.then_some((mtime_ms, peek)),
+            }
+        };
+        let mut s = State::default();
+        // Written to late, but its last event is old: it sorts by the event.
+        s.known.insert(
+            "old".into(),
+            known(Some("DeltaDB"), 9_000, Some(1_000), true),
+        );
+        s.known.insert("new".into(), known(None, 5_000, None, true));
+        s.known
+            .insert("unread".into(), known(None, 99_000, None, false));
+        let v = s.sessions_view(10);
+        let rows = v["sessions"].as_array().unwrap();
+        let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
+        assert_eq!(
+            ids,
+            ["new", "old"],
+            "newest first; not peeked yet, not listed"
+        );
+        assert_eq!(rows[1]["title"], "DeltaDB");
+        assert_eq!(rows[1]["last_ms"], 1_000);
+        assert_eq!(rows[1]["loaded"], false);
+        assert!(rows[1]["spans"].is_null());
+        assert_eq!(s.sessions_view(1)["sessions"].as_array().unwrap().len(), 1);
     }
 
     #[test]

@@ -15,9 +15,12 @@ export type SessionRow = {
   branch: string | null
   last_ms: number
   live: boolean
-  spans: number
-  errors: number
-  orphans: number
+  /** False for a session remora has not loaded yet: its title, folder and branch come from a peek
+   *  at the transcript, and the counts are null until it is opened. */
+  loaded: boolean
+  spans: number | null
+  errors: number | null
+  orphans: number | null
 }
 
 export type SpanOs = {

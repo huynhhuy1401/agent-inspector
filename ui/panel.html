@@ -92,11 +92,31 @@ body { background: var(--orca-card, #171717); overflow: hidden; }
 /* ---------- shared header ---------- */
 .hd { padding: 8px var(--gut) 4px; }
 .hd1 { display: flex; align-items: center; gap: 4px; height: 32px; }
-.pick { position: relative; display: flex; align-items: center; min-width: 0; flex: 0 1 auto; margin-left: -4px; }
-.pick select { appearance: none; -webkit-appearance: none; max-width: 100%; min-width: 0; background-color: transparent; color: var(--rm-text); border: 0; border-radius: var(--rm-r-sm); font: 600 14px/20px var(--rm-font); padding: 2px 22px 2px 4px; cursor: pointer; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; transition: background-color 120ms var(--ease); }
-.pick select:hover { background-color: var(--rm-hover); }
-.pick select option { background-color: var(--rm-raised); color: var(--rm-text); font: 400 13px var(--rm-font); }
-.pick svg { position: absolute; right: 4px; color: var(--rm-text-3); pointer-events: none; }
+.pick { position: relative; display: flex; min-width: 0; flex: 0 1 auto; margin-left: -4px; }
+.pk { display: flex; align-items: center; gap: 2px; min-width: 0; max-width: 100%; color: var(--rm-text); border-radius: var(--rm-r-sm); font: 600 14px/20px var(--rm-font); padding: 2px 4px; transition: background-color 120ms var(--ease); }
+.pk:hover, .pk[aria-expanded="true"] { background-color: var(--rm-hover); }
+.pk svg { color: var(--rm-text-3); }
+.pk .un { font-style: italic; font-weight: 500; color: var(--rm-text-2); }
+/* the session menu the title opens */
+.menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 25; width: min(380px, calc(100cqw - 2 * var(--gut) + 8px)); max-height: min(72vh, 540px); display: flex; flex-direction: column; padding: 6px; background: var(--rm-raised); border: 1px solid var(--rm-line-strong); border-radius: var(--rm-r-lg); box-shadow: 0 10px 30px rgba(0, 0, 0, .35); }
+.menu[hidden] { display: none; }
+.menu .search { flex: none; margin-bottom: 6px; }
+.ml { overflow: auto; min-height: 0; }
+.mo { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; column-gap: 8px; align-items: center; padding: 6px 8px; border-radius: var(--rm-r-md); cursor: pointer; }
+.mo.act { background: var(--rm-hover); }
+.mo[aria-selected="true"] { background: var(--rm-selected); }
+.mtt { font: 500 13px/18px var(--rm-font); }
+.mtt.un { font-style: italic; font-weight: 400; color: var(--rm-text-2); }
+.mw { font-size: 12px; line-height: 18px; color: var(--rm-text-3); white-space: nowrap; }
+.ms { grid-column: 2 / 4; display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; min-width: 0; font-size: 12px; line-height: 16px; color: var(--rm-text-3); }
+.ms > span { white-space: nowrap; }
+.mf { display: inline-flex; align-items: center; gap: 6px; }
+.mld { width: 6px; height: 6px; border-radius: 50%; background: var(--rm-ok); justify-self: center; }
+.mi { display: grid; place-items: center; color: var(--rm-text-2); }
+.mgl { display: flex; align-items: center; gap: 6px; padding: 8px 8px 2px; font: 500 11px/16px var(--rm-font); color: var(--rm-text-3); }
+.msep { border-top: 1px solid var(--rm-line); margin: 6px 2px; }
+.mhint { flex: none; padding: 6px 8px 0; font-size: 11px; line-height: 16px; color: var(--rm-text-3); }
+.mnone { padding: 10px 8px; font-size: 12px; color: var(--rm-text-3); }
 .ib { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--rm-r-md); color: var(--rm-text-2); flex: none; transition: background-color 120ms var(--ease), color 120ms var(--ease); }
 .ib:hover { background: var(--rm-hover); color: var(--rm-text); }
 .rm.tab #opentab, body.demo #opentab { display: none; }
@@ -287,7 +307,14 @@ body.demo .rm:not(.tab) { width: 530px; margin: 0 auto; border-inline: 1px solid
   <main class="main" id="main">
     <header class="hd">
       <div class="hd1">
-        <label class="pick"><select id="session" aria-label="Session"></select><i data-ico="down"></i></label>
+        <div class="pick" id="pick">
+          <button class="pk" id="pk" aria-haspopup="listbox" aria-expanded="false" aria-controls="menu"><span class="ell" id="pk-t">Agent Inspector</span><i data-ico="down"></i></button>
+          <div class="menu" id="menu" hidden>
+            <label class="search"><i data-ico="search"></i><input id="mq" placeholder="Search sessions…" aria-label="Search sessions" role="combobox" aria-expanded="true" aria-controls="ml" aria-autocomplete="list" autocomplete="off" spellcheck="false"></label>
+            <div class="ml" id="ml" role="listbox" aria-label="Sessions"></div>
+            <div class="mhint">↑ ↓ to move · Enter to open · type to search · Esc to close</div>
+          </div>
+        </div>
         <span class="sp"></span>
         <button class="ib" id="opentab" data-a="opentab" title="Open Agent Inspector in a tab" aria-label="Open Agent Inspector in a tab"><i data-ico="external" data-s="16"></i></button>
         <span class="live" id="live"><i></i><span>Idle</span></span>
@@ -336,6 +363,8 @@ const L = {
   down: '<path d="m6 9 6 6 6-6"/>',
   left: '<path d="m15 18-6-6 6-6"/>',
   up: '<path d="m18 15-6-6-6 6"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  locate: '<line x1="2" x2="5" y1="12" y2="12"/><line x1="19" x2="22" y1="12" y2="12"/><line x1="12" x2="12" y1="2" y2="5"/><line x1="12" x2="12" y1="19" y2="22"/><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="3"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   branch: '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
@@ -806,17 +835,17 @@ function render() {
   renderDock();
 }
 function renderHeader() {
-  const now = S.trace?.now_ms ?? Date.now(), sel = $('session');
-  const opts = [`<option value="${FOLLOW}">${esc(S.trace?.session.title || 'Follow the focused workspace')}</option>`]
-    .concat(S.sessions.map((s) => `<option value="${esc(s.id)}">${esc(s.title || s.cwd || s.id.slice(0, 8))} · ${s.live ? 'live' : ago(s.last_ms, now)}</option>`));
-  const sig = opts.join('');
-  if (sel.dataset.sig !== sig) { sel.innerHTML = sig; sel.dataset.sig = sig; }
-  sel.value = S.pick;
-  sel.title = S.trace?.session.title || '';
-  const t = S.trace, live = $('live');
+  const t = S.trace, id = currentSession(), row = S.sessions.find((s) => s.id === id);
+  const title = t?.session.title || row?.title, label = title || (id ? 'Untitled session' : 'Agent Inspector');
+  $('pk-t').textContent = label;
+  $('pk-t').classList.toggle('un', !title && !!id);
+  $('pk').title = label;
+  $('pk').setAttribute('aria-label', `Session: ${label}`);
+  const live = $('live');
   live.classList.toggle('on', !!t?.session.live);
   live.lastChild.textContent = t?.session.live ? 'Live' : 'Idle';
   const m = [];
+  if (t && S.pick === FOLLOW) m.push(`<span class="hb" title="Shows the agent in the workspace you are looking at">${ico('locate', 12)}<span>Following</span></span>`);
   if (t?.session.branch) m.push(`<span class="hb">${ico('branch', 12)}<span class="ell">${esc(t.session.branch)}</span></span>`);
   if (t) {
     const first = t.spans[0]?.start_ms ?? t.now_ms, last = t.spans.reduce((x, s) => Math.max(x, s.end_ms ?? t.now_ms), first);
@@ -824,6 +853,75 @@ function renderHeader() {
   } else if (S.pick === FOLLOW) m.push('<span>Following the focused workspace</span>');
   $('meta').innerHTML = m.join('<span class="t3">·</span>');
   $('meta').title = t?.session.cwd || '';
+  renderMenu();
+}
+
+// ---------------- session menu ----------------
+// The title opens it: "Follow the focused workspace" first, then the sessions grouped by folder,
+// each with its branch and, once remora has loaded it, its steps, failures and processes still
+// running. remora lists the sessions it has not loaded from a peek at their transcript.
+const M = { open: false, q: '', act: 0 };
+const folderOf = (s) => (s.cwd || '').split(/[\\/]/).filter(Boolean).pop() || s.project || 'Other';
+function menuItems() {
+  const q = M.q.toLowerCase(), groups = new Map();
+  for (const s of S.sessions) {
+    if (!q || [s.title || 'untitled', folderOf(s), s.branch].some((x) => x && x.toLowerCase().includes(q))) push(groups, folderOf(s), s);
+  }
+  const items = q ? [] : [{ follow: true }];
+  for (const [folder, list] of groups) items.push({ folder }, ...list.map((s) => ({ s })));
+  return items;
+}
+const choices = () => menuItems().filter((x) => !x.folder);
+function renderMenu() {
+  if (!M.open) return;
+  const now = S.trace?.now_ms ?? Date.now(), items = menuItems(), n = items.filter((x) => !x.folder).length;
+  M.act = Math.max(0, Math.min(M.act, n - 1));
+  let h = '', k = 0;
+  for (const x of items) {
+    if (x.folder) { h += `<div class="mgl" role="presentation">${ico('folder', 12)}<span class="ell">${esc(x.folder)}</span></div>`; continue; }
+    const i = k++, act = i === M.act ? ' act' : '';
+    if (x.follow) {
+      const on = S.pick === FOLLOW, cur = on && S.sessions.find((s) => s.id === currentSession());
+      const sub = cur ? `Now showing ${esc(cur.title || 'an untitled session')}` : 'Shows the agent in the workspace you are looking at';
+      h += `<div class="mo${act}" id="mo-${i}" role="option" aria-selected="${on}" data-a="pickrow" data-v="${FOLLOW}"><span class="mi">${ico('locate')}</span><span class="mtt">Follow the focused workspace</span><span>${on ? ico('check') : ''}</span><span class="ms"><span class="ell">${sub}</span></span></div><div class="msep" role="presentation"></div>`;
+      continue;
+    }
+    const s = x.s, sub = [s.branch, s.spans == null ? null : `${num(s.spans)} ${s.spans === 1 ? 'step' : 'steps'}`].filter(Boolean).map(esc).join(' · ');
+    const flags = (s.errors ? `<span class="mf"><i class="dot de"></i>${num(s.errors)} failed</span>` : '') + (s.orphans ? `<span class="mf"><i class="dot dw"></i>${num(s.orphans)} still running</span>` : '');
+    h += `<div class="mo${act}" id="mo-${i}" role="option" aria-selected="${S.pick === s.id}" data-a="pickrow" data-v="${esc(s.id)}"${s.title ? ` title="${esc(s.title)}"` : ''}>${s.live ? '<span class="mld"></span>' : '<span></span>'}<span class="mtt ell${s.title ? '' : ' un'}">${esc(s.title || 'Untitled')}</span><span class="mw">${s.live ? 'live' : ago(s.last_ms, now)}</span>${sub || flags ? `<span class="ms"><span class="ell">${sub}</span>${flags}</span>` : ''}</div>`;
+  }
+  const ml = $('ml'), top = ml.scrollTop;
+  ml.innerHTML = n ? h : '<div class="mnone">No sessions match.</div>';
+  ml.scrollTop = top;
+  $('mq').setAttribute('aria-activedescendant', n ? `mo-${M.act}` : '');
+}
+function moveAct(i, scroll = true) {
+  M.act = i;
+  $('ml').querySelector('.mo.act')?.classList.remove('act');
+  const o = $(`mo-${i}`);
+  if (o) { o.classList.add('act'); if (scroll) o.scrollIntoView({ block: 'nearest' }); }
+  $('mq').setAttribute('aria-activedescendant', o ? o.id : '');
+}
+function openMenu() {
+  M.open = true; M.q = ''; $('mq').value = '';
+  M.act = Math.max(0, choices().findIndex((x) => (x.follow ? S.pick === FOLLOW : x.s.id === S.pick)));
+  $('menu').hidden = false;
+  $('pk').setAttribute('aria-expanded', 'true');
+  renderMenu();
+  moveAct(M.act);
+  $('mq').focus();
+}
+function closeMenu(focus = true) {
+  if (!M.open) return;
+  M.open = false;
+  $('menu').hidden = true;
+  $('pk').setAttribute('aria-expanded', 'false');
+  if (focus) $('pk').focus();
+}
+function pickSession(v) {
+  closeMenu();
+  if (v === S.pick) return;
+  S.pick = v; save(); S.traceId = null; renderHeader(); refresh();
 }
 function dockHtml() {
   const s = S.sel && spanById(S.sel);
@@ -911,6 +1009,7 @@ document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-a]');
   if (!el) return;
   const a = el.dataset.a, id = el.dataset.id;
+  if (a === 'pickrow') return pickSession(el.dataset.v);
   if (a === 'opentab') { try { await request('remora.openTab', undefined, 15000); } catch (err) { toast(err.message || String(err)); } return; }
   if (a === 'start') { S.status = null; return refresh(true); }
   if (a === 'retry') { S.err = null; return refresh(); }
@@ -933,10 +1032,22 @@ document.addEventListener('click', async (e) => {
     if (a === 'ask') explain(id);
   }
 });
-$('session').addEventListener('change', (e) => { S.pick = e.target.value; save(); S.traceId = null; refresh(); });
+$('pk').addEventListener('click', () => (M.open ? closeMenu() : openMenu()));
+$('pk').addEventListener('keydown', (e) => { if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !M.open) { e.preventDefault(); openMenu(); } });
+$('mq').addEventListener('input', (e) => { M.q = e.target.value.trim(); M.act = 0; renderMenu(); });
+$('mq').addEventListener('keydown', (e) => {
+  const n = choices().length;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (n) moveAct((M.act + (e.key === 'ArrowDown' ? 1 : n - 1)) % n); }
+  else if (e.key === 'Enter') { e.preventDefault(); const x = choices()[M.act]; if (x) pickSession(x.follow ? FOLLOW : x.s.id); }
+  else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMenu(); }
+  else if (e.key === 'Tab') closeMenu(false);
+});
+$('ml').addEventListener('mousemove', (e) => { const o = e.target.closest('.mo'); if (o && o.id !== `mo-${M.act}`) moveAct(+o.id.slice(3), false); });
+document.addEventListener('mousedown', (e) => { if (M.open && !e.target.closest('#pick')) closeMenu(false); });
 $('q').addEventListener('input', (e) => { S.q = e.target.value.trim(); render(); });
 document.addEventListener('keydown', (e) => {
   const tg = e.target;
+  if (M.open && e.key === 'Escape') { closeMenu(); return; }
   if (tg.closest && tg.closest('input, select, textarea, [contenteditable]')) { if (e.key === 'Escape') tg.blur(); return; }
   if (e.altKey || e.ctrlKey || e.metaKey) return;
   if (e.key === '/' && $('q')) { e.preventDefault(); $('q').focus(); return; }
@@ -976,7 +1087,12 @@ function demo(name, input) {
   switch (name) {
     case 'remora.status': return Dm.status;
     case 'remora.sessions': return Dm.sessions;
-    case 'remora.trace': return input.since === Dm.trace.version ? { unchanged: true, version: Dm.trace.version } : { unchanged: false, ...Dm.trace };
+    case 'remora.trace': {
+      if (input.since === Dm.trace.version) return { unchanged: true, version: Dm.trace.version };
+      // Every demo session shows the same steps, under its own name.
+      const s = Dm.sessions.find((x) => x.id === input.session) || Dm.sessions[0];
+      return { unchanged: false, ...Dm.trace, session: { ...Dm.trace.session, id: s.id, title: s.title, cwd: s.cwd, branch: s.branch, live: s.live } };
+    }
     case 'remora.span': return Dm.details[input.span] || { span: Dm.trace.spans.find((s) => s.id === input.span), procs: [], files: [], file_groups: [] };
     case 'remora.kill': { const det = Object.values(Dm.details).find((x) => x.procs.some((p) => p.pid === input.pid)); const killed = det ? det.procs.filter((p) => p.alive && p.orphan).map((p) => { p.alive = false; p.orphan = false; p.exited_ms = Dm.trace.now_ms; p.exit_code = 1; return p.pid; }) : []; const s = det && Dm.trace.spans.find((x) => x.id === det.span.id); if (s) { s.os.orphans = 0; s.os.alive = 0; s.os.ports = []; } Dm.trace.stats.orphans = 0; Dm.trace.version++; return { killed, errors: [] }; }
     case 'remora.explain.info': return { agent: 'claude', label: 'Claude Code' };
@@ -1022,7 +1138,12 @@ function makeDemo() {
   details.t4 = det('t4', [], [{ path: 'C:\\code\\acme-web\\src\\auth\\session.ts', op: 'M', ts: now - 120000 }], [{ dir: 'src/', count: 1 }]);
   return {
     status: { running: true, version: '0.1.0', pid: 4100, agents: 1, trackedProcs: 21, watched: 1 },
-    sessions: [{ id: 'demo-1', project: 'C--repo', title: 'Fix auth token refresh', cwd: 'C:\\code\\acme-web', branch: 'feat/auth-refresh', last_ms: now, live: true, spans: sp.length, errors: 1, orphans: 2 }],
+    sessions: [
+      { id: 'demo-1', project: 'C--repo', title: 'Fix auth token refresh', cwd: 'C:\\code\\acme-web', branch: 'feat/auth-refresh', last_ms: now, live: true, spans: sp.length, errors: 1, orphans: 2, loaded: true },
+      { id: 'demo-2', project: 'C--repo', title: 'Add rate limiting to the public API', cwd: 'C:\\code\\acme-web', branch: 'main', last_ms: now - 3 * 3600e3, live: false, spans: 412, errors: 3, orphans: 0, loaded: true },
+      { id: 'demo-3', project: 'C--docs', title: null, cwd: 'C:\\code\\docs-site', branch: 'main', last_ms: now - 2 * 86400e3, live: false, spans: null, errors: null, orphans: null, loaded: false },
+      { id: 'demo-4', project: 'C--ml', title: 'Speed up the feature store backfill', cwd: 'C:\\code\\ml-pipeline', branch: 'perf/backfill', last_ms: now - 9 * 86400e3, live: false, spans: null, errors: null, orphans: null, loaded: false },
+    ],
     trace: {
       version: 1, now_ms: now,
       session: { id: 'demo-1', title: 'Fix auth token refresh', cwd: 'C:\\code\\acme-web', branch: 'feat/auth-refresh', model: 'claude-opus-5-5', live: true, agent_pid: 6048, cost_usd: 0.42 },

@@ -215,6 +215,57 @@ pub fn claude_projects_dir() -> Option<PathBuf> {
         .map(|h| h.join(".claude").join("projects"))
 }
 
+/// What the session list shows of a transcript that is not loaded, read from the file's first and
+/// last few KB instead of all of it (a long session runs to 100 MB): its title, folder, branch and
+/// first and last activity. Claude Code repeats the title line throughout a transcript, so the end
+/// has the latest one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Peek {
+    pub title: Option<String>,
+    pub cwd: Option<String>,
+    pub branch: Option<String>,
+    pub first_ms: Option<i64>,
+    pub last_ms: Option<i64>,
+}
+
+const PEEK_HEAD: u64 = 64 * 1024;
+const PEEK_TAIL: u64 = 256 * 1024;
+
+pub fn peek(path: &Path) -> std::io::Result<Peek> {
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
+    // Lines cut at either end are not valid JSON, so the parser skips them.
+    let mut read = |start: u64, n: u64| -> std::io::Result<TranscriptParser> {
+        file.seek(SeekFrom::Start(start))?;
+        let mut bytes = Vec::new();
+        Read::by_ref(&mut file).take(n).read_to_end(&mut bytes)?;
+        let mut parser = TranscriptParser::new();
+        for line in bytes.split(|&b| b == b'\n') {
+            parser.feed_line(&String::from_utf8_lossy(line));
+        }
+        Ok(parser)
+    };
+    if len <= PEEK_HEAD + PEEK_TAIL {
+        let m = read(0, len)?.meta;
+        return Ok(Peek {
+            title: m.title,
+            cwd: m.cwd,
+            branch: m.branch,
+            first_ms: m.first_ms,
+            last_ms: m.last_ms,
+        });
+    }
+    let head = read(0, PEEK_HEAD)?.meta;
+    let tail = read(len - PEEK_TAIL, PEEK_TAIL)?.meta;
+    Ok(Peek {
+        title: tail.title.or(head.title),
+        cwd: head.cwd.or(tail.cwd),
+        branch: tail.branch.or(head.branch),
+        first_ms: head.first_ms,
+        last_ms: tail.last_ms.or(head.last_ms),
+    })
+}
+
 /// Every session transcript under `~/.claude/projects`, with its modification time.
 pub fn discover() -> Vec<(String, String, PathBuf, i64)> {
     let mut out = Vec::new();
@@ -275,6 +326,47 @@ mod tests {
         std::fs::write(&p, "new\n").unwrap();
         t.read_new(&p, |l| got.push(l.to_string())).unwrap();
         assert_eq!(got.last().unwrap(), "new");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn peeks_at_both_ends_of_a_long_transcript() {
+        let dir = std::env::temp_dir().join(format!("remora-peek-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = |ts: &str, branch: &str, text: &str| {
+            format!(
+                r#"{{"type":"user","timestamp":"{ts}","cwd":"C:\\code\\gaku","gitBranch":"{branch}","message":{{"role":"user","content":[{{"type":"text","text":"{text}"}}]}}}}"#
+            ) + "\n"
+        };
+        let title = |t: &str| format!(r#"{{"type":"ai-title","aiTitle":"{t}"}}"#) + "\n";
+
+        // Short: read whole.
+        let short = dir.join("short.jsonl");
+        std::fs::write(
+            &short,
+            line("2026-10-24T08:00:00.000Z", "main", "hi") + &title("A short one"),
+        )
+        .unwrap();
+        let p = peek(&short).unwrap();
+        assert_eq!(p.title.as_deref(), Some("A short one"));
+        assert_eq!(p.cwd.as_deref(), Some(r"C:\code\gaku"));
+
+        // Long: the title changed and the branch moved on by the end; the middle is never read.
+        let long = dir.join("long.jsonl");
+        let mut body = line("2026-10-24T08:00:00.000Z", "main", "start") + &title("First title");
+        let filler = line("2026-10-24T09:00:00.000Z", "main", &"x".repeat(2000));
+        while body.len() < 600 * 1024 {
+            body.push_str(&filler);
+        }
+        body.push_str(&title("Latest title"));
+        body.push_str(&line("2026-10-25T14:19:32.394Z", "feat/core", "last"));
+        std::fs::write(&long, body).unwrap();
+        let p = peek(&long).unwrap();
+        assert_eq!(p.title.as_deref(), Some("Latest title"));
+        assert_eq!(p.cwd.as_deref(), Some(r"C:\code\gaku"));
+        assert_eq!(p.branch.as_deref(), Some("feat/core"));
+        assert_eq!(p.first_ms, Some(1_792_828_800_000));
+        assert_eq!(p.last_ms, Some(1_792_937_972_394));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

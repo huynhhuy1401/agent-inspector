@@ -38,7 +38,10 @@ needs by itself: install the plugin, open the panel.
   command palette. In the sidebar the inspector slides in over the list; in a tab it docks on the
   right.
 
-The panel follows the agent in the focused Orca workspace, or you can pick any session.
+The panel follows the agent in the workspace you're looking at. Click its title to pick any other
+Claude Code session on this computer instead: they're grouped by folder, with their branch and, for
+the ones remora has loaded, their steps, failures and processes still running. Type to search; pick
+**Follow the focused workspace** to go back.
 
 ## Install
 
@@ -224,11 +227,11 @@ Bump `version` in `orca-plugin.json` and `daemon/Cargo.toml` (then `cargo check`
 update `Cargo.lock`), push to `main`, and run the Release workflow with that version:
 
 ```powershell
-gh workflow run release.yml -f version=0.2.2
+gh workflow run release.yml -f version=0.2.3
 ```
 
 It builds remora for Windows, Linux and macOS, writes the builds' URLs, sizes and SHA-256 hashes into
-`remora-builds.json`, commits that on `main`, tags the commit `v0.2.2` (the commit Orca installs) and
+`remora-builds.json`, commits that on `main`, tags the commit `v0.2.3` (the commit Orca installs) and
 publishes a GitHub release with the builds, which is where the plugin downloads them from. Orca's
 plugin directory picks up the tag within about 40 minutes. Run it with `-f publish=false` to only
 build and check the binaries.
