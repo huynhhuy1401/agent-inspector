@@ -1,23 +1,23 @@
 {
-  "version": "0.2.3",
+  "version": "0.2.4",
   "builds": {
     "x86_64-pc-windows-msvc": {
       "file": "remora-x86_64-pc-windows-msvc.exe",
-      "url": "https://github.com/huynhhuy1401/agent-inspector/releases/download/v0.2.3/remora-x86_64-pc-windows-msvc.exe",
-      "size": 2878976,
-      "sha256": "efafeeb719f9f6a1d5e844c6f8c1c2675d68c175bc3a228d43a6da8becf99c33"
+      "url": "https://github.com/huynhhuy1401/agent-inspector/releases/download/v0.2.4/remora-x86_64-pc-windows-msvc.exe",
+      "size": 2880512,
+      "sha256": "c29b7d1244ead01ac24cfb56a1711f167a86837ba79f2dfd8bbbc2876cab2b39"
     },
     "x86_64-unknown-linux-musl": {
       "file": "remora-x86_64-unknown-linux-musl",
-      "url": "https://github.com/huynhhuy1401/agent-inspector/releases/download/v0.2.3/remora-x86_64-unknown-linux-musl",
-      "size": 3529880,
-      "sha256": "8af04001368ae7ce9549837b91ab7cb02cedc0229815c8dea35ce86c21cd80af"
+      "url": "https://github.com/huynhhuy1401/agent-inspector/releases/download/v0.2.4/remora-x86_64-unknown-linux-musl",
+      "size": 3538072,
+      "sha256": "addde654c0e9ef28464c850a0453502f11e8a42c8d41f97e7b008e057ea1dbfd"
     },
     "aarch64-apple-darwin": {
       "file": "remora-aarch64-apple-darwin",
-      "url": "https://github.com/huynhhuy1401/agent-inspector/releases/download/v0.2.3/remora-aarch64-apple-darwin",
+      "url": "https://github.com/huynhhuy1401/agent-inspector/releases/download/v0.2.4/remora-aarch64-apple-darwin",
       "size": 2884960,
-      "sha256": "573af89d38f74513324c6080de8d8cfb597c122ba4f7fa53c97fa391ebdc3f0d"
+      "sha256": "8d452af76cb3c1785be4e5b1a77d0dfa539d8f34f68d88074d528832ca24200a"
     }
   }
 }
