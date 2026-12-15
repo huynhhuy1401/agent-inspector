@@ -76,9 +76,36 @@ fn norm(p: &Path) -> String {
         .to_ascii_lowercase()
 }
 
+/// Folders of installed packages, build output and caches. One `npm install` or `cargo build`
+/// writes thousands of files there, which would bury the files the agent changed (and once used up
+/// a session's whole record, see `FILES_PER_SESSION`).
+const IGNORED_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    "__pycache__",
+    ".venv",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".gradle",
+    ".next",
+    ".nuxt",
+    ".svelte-kit",
+    ".turbo",
+    ".parcel-cache",
+    ".cache",
+    ".agent-inspector",
+];
+
+/// Whether a change at `rel` (relative to the session's folder) goes unrecorded: anything inside
+/// one of `IGNORED_DIRS`. Such a folder itself is still recorded when it is deleted, except `.git`.
 fn ignored(rel: &str) -> bool {
-    let r = rel.replace('/', "\\");
-    r == ".git" || r.starts_with(".git\\") || r.contains("\\.git\\")
+    let parts: Vec<&str> = rel.split(['\\', '/']).collect();
+    rel == ".git"
+        || parts[..parts.len() - 1]
+            .iter()
+            .any(|d| IGNORED_DIRS.iter().any(|x| d.eq_ignore_ascii_case(x)))
 }
 
 fn pump(rx: Receiver<notify::Result<Event>>, state: Arc<Mutex<State>>) {
@@ -132,9 +159,22 @@ mod tests {
     #[test]
     fn ignores_git_internals() {
         assert!(ignored(".git\\index"));
+        assert!(ignored(".git"));
         assert!(ignored("sub\\.git\\HEAD"));
         assert!(!ignored("src\\.gitignore"));
         assert!(!ignored(".github\\ci.yml"));
+    }
+
+    #[test]
+    fn ignores_packages_and_build_output() {
+        assert!(ignored("node_modules\\react\\index.js"));
+        assert!(ignored("web/node_modules/.bin/vite"));
+        assert!(ignored("daemon\\target\\debug\\remora.exe"));
+        assert!(ignored("app\\__pycache__\\x.pyc"));
+        // Deleting the whole folder is worth showing; files merely named like one are kept.
+        assert!(!ignored("node_modules"));
+        assert!(!ignored("src\\target"));
+        assert!(!ignored("dist\\app.js"));
     }
 
     #[test]

@@ -66,6 +66,8 @@ pub struct Session {
     pub mtime_ms: i64,
     /// Bumped on every change the panel should redraw for.
     pub version: u64,
+    /// When `version` last moved for its processes' metrics (see `State::sample`).
+    pub metrics_ms: i64,
 }
 
 impl Session {
@@ -79,6 +81,7 @@ impl Session {
             subagents: HashMap::new(),
             mtime_ms: 0,
             version: 0,
+            metrics_ms: 0,
         }
     }
 

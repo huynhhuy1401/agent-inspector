@@ -1,6 +1,6 @@
 [package]
 name = "remora"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2021"
 description = "Rides along with your coding agents and records what their tool calls really do on the machine."
 license = "MIT"
@@ -26,6 +26,8 @@ libc = "0.2.191"
 opt-level = 3
 lto = "thin"
 strip = true
+# A panic ends the daemon instead of leaving its state lock poisoned (see daemon::run).
+panic = "abort"
 
 # A real daemon and a fake agent on the real OS; its own main (see tests/e2e.rs).
 [[test]]

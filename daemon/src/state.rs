@@ -21,6 +21,19 @@ const HOOK_MARKERS: &[&str] = &[
     "cargo-agents hook",
     "remora hook",
 ];
+/// A step's processes changing only their CPU, memory or disk numbers move the session's version
+/// at most this often while the step runs, and at most `IDLE_METRICS_EVERY_MS` once it has ended
+/// (a dev server left running keeps ticking). Anything else a view shows moves it at once.
+const RUNNING_METRICS_EVERY_MS: i64 = 2_000;
+const IDLE_METRICS_EVERY_MS: i64 = 30_000;
+/// File changes kept per session and per step: one build writing thousands of files must not use
+/// up the session's record. Changes past either limit are only counted (`files_more`).
+pub const FILES_PER_SESSION: usize = 20_000;
+pub const FILES_PER_STEP: usize = 2_000;
+/// A trace carries the newest prompts up to `PROMPTS_MAX`, so every step it sends falls in its own
+/// turn: the newest `PROMPTS_FULL` with up to 600 bytes, older ones with their first line.
+const PROMPTS_MAX: usize = 2_000;
+const PROMPTS_FULL: usize = 300;
 
 pub type ProcKey = (u32, i64); // (pid, creation time ms): unique even when PIDs are reused
 
@@ -87,6 +100,9 @@ pub struct State {
     pub procs: HashMap<ProcKey, TrackedProc>,
     /// session → (span, relative path) → last touch
     pub files: HashMap<String, BTreeMap<(String, String), FileTouch>>,
+    /// session → span → file changes seen but not kept (see `FILES_PER_STEP`). Not stored: after a
+    /// restart only the session limit (a full log) still shows.
+    pub files_more: HashMap<String, HashMap<String, usize>>,
     pub dirty_procs: HashSet<ProcKey>,
     pub dirty_files: Vec<(String, String, String, char, i64)>,
     pub started_ms: i64,
@@ -343,7 +359,12 @@ impl State {
 
         self.born.clear();
 
-        // 3. Metrics, exits, late attribution, orphans.
+        // 3. Metrics, exits, late attribution, orphans. What a view shows besides the numbers (a
+        // process ending, becoming an orphan, opening a port, being credited to a step) moves the
+        // session's version at once. CPU, memory and disk numbers alone move it only now and then
+        // (see RUNNING_METRICS_EVERY_MS), so one long-lived process does not make the session look
+        // changed on every sample and every view fetch it all again.
+        let mut metrics_moved: HashMap<String, bool> = HashMap::new(); // session → for a running step
         let agent_sessions: HashMap<u32, Option<String>> = self
             .agents
             .values()
@@ -368,11 +389,12 @@ impl State {
                 p.metrics.io_write,
             );
             p.metrics = h.metrics();
+            let mut shown = false; // a change a view shows, other than the numbers
             if let Status::Exited(code) = h.status() {
                 p.exit_code = code;
                 p.exited_ms = Some(now);
                 p.handle = None;
-                self.dirty_procs.insert(p.key());
+                shown = true;
             } else if before
                 != (
                     p.metrics.cpu_ms,
@@ -381,18 +403,27 @@ impl State {
                 )
             {
                 self.dirty_procs.insert(p.key());
+                // Only a process credited to a step has its numbers shown.
+                if let (Some(sid), Some(span_id)) = (&p.session, &p.span) {
+                    let running = self
+                        .sessions
+                        .get(sid)
+                        .and_then(|s| s.span(span_id))
+                        .is_some_and(|s| s.end_ms.is_none());
+                    *metrics_moved.entry(sid.clone()).or_default() |= running;
+                }
             }
             if let Some(ports) = ports {
                 let new = ports.get(&p.pid).cloned().unwrap_or_default();
                 if p.alive() && new != p.ports {
                     p.ports = new;
-                    self.dirty_procs.insert(p.key());
+                    shown = true;
                 }
             }
             if p.session.is_none() {
                 if let Some(Some(s)) = agent_sessions.get(&p.agent_pid) {
                     p.session = Some(s.clone());
-                    self.dirty_procs.insert(p.key());
+                    shown = true;
                 }
             }
             if p.span.is_none() && !p.hook && now - p.create_ms < ATTRIBUTE_WINDOW_MS {
@@ -407,7 +438,7 @@ impl State {
                 });
                 if found.is_some() {
                     p.span = found;
-                    self.dirty_procs.insert(p.key());
+                    shown = true;
                 }
             }
             if p.alive() && !p.orphan {
@@ -419,12 +450,13 @@ impl State {
                         .and_then(|s| s.end_ms);
                     if ended.is_some_and(|e| now - e > ORPHAN_AFTER_MS) {
                         p.orphan = true;
-                        self.dirty_procs.insert(p.key());
+                        shown = true;
                     }
                 }
             }
-            if let Some(s) = &p.session {
-                if p.alive() || self.dirty_procs.contains(&p.key()) {
+            if shown {
+                self.dirty_procs.insert(p.key());
+                if let Some(s) = &p.session {
                     touched.insert(s.clone());
                 }
             }
@@ -432,6 +464,20 @@ impl State {
         for s in touched {
             if let Some(sess) = self.sessions.get_mut(&s) {
                 sess.version += 1;
+                sess.metrics_ms = now;
+            }
+        }
+        for (s, running) in metrics_moved {
+            let every = if running {
+                RUNNING_METRICS_EVERY_MS
+            } else {
+                IDLE_METRICS_EVERY_MS
+            };
+            if let Some(sess) = self.sessions.get_mut(&s) {
+                if now - sess.metrics_ms >= every {
+                    sess.version += 1;
+                    sess.metrics_ms = now;
+                }
             }
         }
     }
@@ -483,20 +529,32 @@ impl State {
         }
     }
 
+    /// Records a change to a file in a session's folder, credited to the step that made it. Past
+    /// `FILES_PER_STEP` for the step or `FILES_PER_SESSION` for the session, a change to a file not
+    /// yet on record is only counted, so a view can say that tracking stopped there.
     pub fn record_file(&mut self, session: &str, span: &str, rel: String, op: char, ts: i64) {
         let log = self.files.entry(session.to_string()).or_default();
-        if log.len() >= 20_000 {
-            return;
+        let key = (span.to_string(), rel);
+        let known = log.get(&key).map(|t| t.op);
+        if known.is_none()
+            && (log.len() >= FILES_PER_SESSION || step_files(log, span) >= FILES_PER_STEP)
+        {
+            *self
+                .files_more
+                .entry(session.to_string())
+                .or_default()
+                .entry(span.to_string())
+                .or_default() += 1;
+        } else {
+            // Created-then-written is still "created"; anything then deleted is "deleted".
+            let op = match (known, op) {
+                (Some('C'), 'M') => 'C',
+                _ => op,
+            };
+            self.dirty_files
+                .push((session.to_string(), span.to_string(), key.1.clone(), op, ts));
+            log.insert(key, FileTouch { op, ts });
         }
-        let key = (span.to_string(), rel.clone());
-        // Created-then-written is still "created"; anything then deleted is "deleted".
-        let op = match (log.get(&key).map(|t| t.op), op) {
-            (Some('C'), 'M') => 'C',
-            _ => op,
-        };
-        log.insert(key, FileTouch { op, ts });
-        self.dirty_files
-            .push((session.to_string(), span.to_string(), rel, op, ts));
         if let Some(s) = self.sessions.get_mut(session) {
             s.version += 1;
         }
@@ -575,18 +633,23 @@ impl State {
         m
     }
 
+    /// A session's newest `limit` steps with their OS totals, the session's totals and its
+    /// prompts. Answers only `unchanged` when the session is still at version `since` of this run
+    /// of the daemon (`epoch`, its start time): versions start over when the daemon restarts, so
+    /// an old one could otherwise match by chance. A client that sends no epoch is not checked.
     pub fn trace_view(
         &self,
         id: &str,
         since: Option<u64>,
+        epoch: Option<i64>,
         limit: usize,
         with_model: bool,
     ) -> Value {
         let Some(s) = self.sessions.get(id) else {
             return json!({ "ok": false, "error": "unknown session" });
         };
-        if since == Some(s.version) {
-            return json!({ "ok": true, "unchanged": true, "version": s.version });
+        if since == Some(s.version) && epoch.is_none_or(|e| e == self.started_ms) {
+            return json!({ "ok": true, "unchanged": true, "version": s.version, "epoch": self.started_ms });
         }
         let os = self.span_os(id);
         let mut file_counts: HashMap<&str, usize> = HashMap::new();
@@ -595,10 +658,14 @@ impl State {
                 *file_counts.entry(span.as_str()).or_default() += 1;
             }
         }
+        let files_more = self.files_more.get(id);
         let all = s.spans();
         let (mut tin, mut tout, mut errors, mut tools) = (0u64, 0u64, 0usize, 0usize);
+        let (mut cache_read, mut cache_write) = (0u64, 0u64);
         for x in &all {
             tin += x.tokens_in;
+            cache_read += x.tokens_cache_read;
+            cache_write += x.tokens_cache_write;
             tout += x.tokens_out;
             errors += x.is_error as usize;
             tools += (x.kind == SpanKind::Tool) as usize;
@@ -615,15 +682,23 @@ impl State {
                 let mut ports = o.7.clone();
                 ports.sort_unstable();
                 ports.dedup();
-                json!({
+                let mut v = json!({
                     "id": x.id, "kind": x.kind, "name": x.name, "label": x.label,
                     "start_ms": x.start_ms, "end_ms": x.end_ms, "is_error": x.is_error,
                     "parent": x.parent, "agent": x.agent, "tokens_in": x.tokens_in, "tokens_out": x.tokens_out,
                     "preview": crate::transcript::truncate(x.output.trim(), 280),
                     "os": { "procs": o.0, "cpu_ms": o.1, "peak_ram": o.2, "io_read": o.3, "io_write": o.4,
                             "alive": o.5, "orphans": o.6, "ports": ports,
-                            "files": file_counts.get(x.id.as_str()).copied().unwrap_or(0) }
-                })
+                            "files": file_counts.get(x.id.as_str()).copied().unwrap_or(0),
+                            "files_more": files_more.and_then(|m| m.get(&x.id)).copied().unwrap_or(0) }
+                });
+                // Only model requests have cache tokens; tool steps leave them out to keep long
+                // traces small.
+                if x.kind == SpanKind::Model {
+                    v["tokens_cache_read"] = x.tokens_cache_read.into();
+                    v["tokens_cache_write"] = x.tokens_cache_write.into();
+                }
+                v
             })
             .collect();
         let mine = || {
@@ -633,24 +708,43 @@ impl State {
         };
         let agent = self.live_agent_for(id);
         let m = &s.parser.meta;
+        let files = self.files.get(id).map_or(0, |f| f.len());
+        // Every prompt up to PROMPTS_MAX, so no step lands in the wrong turn; the older ones short.
+        let all_prompts = &s.parser.prompts;
+        let skipped = all_prompts.len().saturating_sub(PROMPTS_MAX);
+        let sent = all_prompts.len() - skipped;
+        let prompts: Vec<Value> = all_prompts[skipped..]
+            .iter()
+            .enumerate()
+            .map(|(k, p)| {
+                let text = if sent - k <= PROMPTS_FULL {
+                    crate::transcript::truncate(&p.text, 600)
+                } else {
+                    crate::transcript::one_line(&p.text, 100)
+                };
+                json!({ "ts": p.ts, "text": text })
+            })
+            .collect();
         json!({
-            "ok": true, "version": s.version, "now_ms": now_ms(),
+            "ok": true, "version": s.version, "epoch": self.started_ms, "now_ms": now_ms(),
             "session": { "id": s.id, "title": m.title, "cwd": m.cwd, "branch": m.branch, "model": m.model,
                          "first_ms": m.first_ms, "last_ms": m.last_ms, "cost_usd": m.cost_usd,
                          "live": agent.is_some(), "agent_pid": agent.map(|a| a.pid) },
             "stats": {
                 "spans": all.len(), "tools": tools, "errors": errors, "tokens_in": tin, "tokens_out": tout,
+                "tokens_cache_read": cache_read, "tokens_cache_write": cache_write,
                 "procs": mine().filter(|p| p.span.is_some()).count(),
                 "tool_cpu_ms": mine().filter(|p| p.span.is_some()).map(|p| p.metrics.cpu_ms).sum::<u64>(),
                 "peak_ram": mine().map(|p| p.metrics.peak_working_set).max().unwrap_or(0),
                 "orphans": mine().filter(|p| p.orphan && p.alive()).count(),
-                "files": self.files.get(id).map_or(0, |f| f.len()),
+                "files": files,
+                "files_capped": files >= FILES_PER_SESSION,
+                "files_more": files_more.map_or(0, |m| m.values().sum::<usize>()),
                 "hidden": shown.len() - spans.len(),
             },
             "spans": spans,
-            "prompts": s.parser.prompts.iter().rev().take(300).rev()
-                .map(|p| json!({ "ts": p.ts, "text": crate::transcript::truncate(&p.text, 600) }))
-                .collect::<Vec<_>>(),
+            "prompts": prompts,
+            "prompts_skipped": skipped,
         })
     }
 
@@ -759,6 +853,13 @@ pub fn top_dir(rel: &str) -> String {
     }
 }
 
+/// How many file changes a step has on record (a session's log is ordered by step).
+fn step_files(log: &BTreeMap<(String, String), FileTouch>, span: &str) -> usize {
+    log.range((span.to_string(), String::new())..)
+        .take_while(|((s, _), _)| s == span)
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -841,6 +942,97 @@ mod tests {
     fn groups_paths_by_top_directory() {
         assert_eq!(top_dir("coverage\\lcov\\index.html"), "coverage/");
         assert_eq!(top_dir("README.md"), "README.md");
+    }
+
+    /// A state holding one loaded session, `s1`, with `prompts` prompts one second apart.
+    fn one_session(prompts: usize) -> State {
+        let mut s = Session::new("s1".into(), "p".into(), "s1.jsonl".into());
+        for i in 0..prompts {
+            s.parser.prompts.push(crate::transcript::Prompt {
+                ts: i as i64 * 1000,
+                text: format!("prompt {i}\n{}", "x".repeat(700)),
+            });
+        }
+        let mut st = State {
+            started_ms: 42,
+            ..State::default()
+        };
+        st.sessions.insert("s1".into(), s);
+        st
+    }
+
+    #[test]
+    fn keeps_file_changes_up_to_the_step_and_session_limits() {
+        let mut st = one_session(0);
+        for i in 0..FILES_PER_STEP + 5 {
+            st.record_file("s1", "toolu_build", format!("out\\{i}.o"), 'C', 1);
+        }
+        // A file already on record still updates past the limit.
+        st.record_file("s1", "toolu_build", "out\\0.o".into(), 'D', 2);
+        st.record_file("s1", "toolu_edit", "src\\a.rs".into(), 'M', 3);
+        assert_eq!(st.files["s1"].len(), FILES_PER_STEP + 1);
+        let first = ("toolu_build".to_string(), "out\\0.o".to_string());
+        assert_eq!(st.files["s1"][&first].op, 'D');
+        assert_eq!(st.files_more["s1"]["toolu_build"], 5);
+        assert_eq!(step_files(&st.files["s1"], "toolu_edit"), 1);
+
+        let v = st.trace_view("s1", None, None, 100, true);
+        assert_eq!(v["stats"]["files"], FILES_PER_STEP + 1);
+        assert_eq!(v["stats"]["files_more"], 5);
+        assert_eq!(v["stats"]["files_capped"], false);
+
+        // The session limit: steps after it keep nothing new.
+        let mut st = one_session(0);
+        for i in 0..FILES_PER_SESSION {
+            st.record_file(
+                "s1",
+                &format!("toolu_{}", i / 1000),
+                format!("f{i}"),
+                'C',
+                1,
+            );
+        }
+        st.record_file("s1", "toolu_late", "late.txt".into(), 'C', 2);
+        assert_eq!(st.files_more["s1"]["toolu_late"], 1);
+        let v = st.trace_view("s1", None, None, 100, true);
+        assert_eq!(v["stats"]["files_capped"], true);
+    }
+
+    #[test]
+    fn answers_unchanged_only_for_the_same_run() {
+        let st = one_session(1);
+        let version = st.sessions["s1"].version;
+        let same = st.trace_view("s1", Some(version), Some(42), 100, true);
+        assert_eq!(same["unchanged"], true);
+        assert_eq!(same["epoch"], 42);
+        // A version from before a restart is a different version, even with the same number.
+        let restarted = st.trace_view("s1", Some(version), Some(7), 100, true);
+        assert!(restarted["unchanged"].is_null());
+        assert_eq!(restarted["epoch"], 42);
+        // Clients that send no epoch keep the old behaviour.
+        assert_eq!(
+            st.trace_view("s1", Some(version), None, 100, true)["unchanged"],
+            true
+        );
+    }
+
+    #[test]
+    fn sends_every_prompt_so_old_steps_keep_their_turn() {
+        let v = one_session(PROMPTS_FULL + 10).trace_view("s1", None, None, 100, true);
+        let prompts = v["prompts"].as_array().unwrap();
+        assert_eq!(prompts.len(), PROMPTS_FULL + 10);
+        assert_eq!(v["prompts_skipped"], 0);
+        // The oldest are cut to their first line; the newest keep up to 600 bytes.
+        assert_eq!(prompts[0]["text"], "prompt 0");
+        assert!(prompts[PROMPTS_FULL + 9]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("prompt {}\nxxx", PROMPTS_FULL + 9)));
+
+        let v = one_session(PROMPTS_MAX + 3).trace_view("s1", None, None, 100, true);
+        assert_eq!(v["prompts"].as_array().unwrap().len(), PROMPTS_MAX);
+        assert_eq!(v["prompts_skipped"], 3);
+        assert_eq!(v["prompts"][0]["ts"], 3000);
     }
 
     #[test]

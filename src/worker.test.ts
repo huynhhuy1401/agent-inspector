@@ -8,6 +8,7 @@ import { createServer, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as main from './worker'
+import { ask } from './daemon'
 import { DownloadError, fetchBuild, planBuild, pluginRoot, readPin, removeOldCopies, targetOf, type Pin } from './builds'
 import { runAgent } from './explain'
 import { ANSWER_BYTES, fitDetail, splitSpans } from './pieces'
@@ -126,6 +127,44 @@ test('relays status, traces and kills to the daemon', async () => {
     assert.deepEqual(seen.find((r) => r.cmd === 'kill'), { cmd: 'kill', pid: 1, create_ms: 5 })
   } finally {
     await worker.deactivate()
+    server.close()
+    delete process.env.REMORA_PIPE
+  }
+})
+
+test("passes along the daemon's run, which its versions belong to", async () => {
+  const pipe = `${PIPE}-epoch`
+  process.env.REMORA_PIPE = pipe
+  const { server, seen } = await fakeDaemon(
+    (req) => (req.since === 7 && req.epoch === 42 ? { ok: true, unchanged: true, version: 7, epoch: 42 } : { ok: true, version: 7, epoch: 42, spans: [], stats: {}, session: {} }),
+    pipe
+  )
+  const worker = await mountWorker(main, { host: mockHost() })
+  try {
+    assert.deepEqual(await worker.request('remora.trace', { session: 's1', since: 7, epoch: 42 }), { unchanged: true, version: 7, epoch: 42 })
+    // The same version number from an earlier run of the daemon is a different version.
+    const other: any = await worker.request('remora.trace', { session: 's1', since: 7, epoch: 41 })
+    assert.equal(other.unchanged, false)
+    assert.equal(other.epoch, 42)
+    assert.equal(seen.find((r) => r.cmd === 'trace').epoch, 42)
+  } finally {
+    await worker.deactivate()
+    server.close()
+    delete process.env.REMORA_PIPE
+  }
+})
+
+test('fails at once when the daemon hangs up without answering', async () => {
+  const pipe = `${PIPE}-hangup`
+  process.env.REMORA_PIPE = pipe
+  // A daemon that died while answering: the connection closes with no answer.
+  const server = createServer((sock) => sock.on('data', () => sock.end()))
+  await new Promise<void>((r) => server.listen(pipe, () => r()))
+  try {
+    const t = Date.now()
+    await assert.rejects(ask({ cmd: 'status' }, 10_000), (e: any) => e.code === 'unavailable')
+    assert.ok(Date.now() - t < 3000, `took ${Date.now() - t} ms, not the 10 s timeout`)
+  } finally {
     server.close()
     delete process.env.REMORA_PIPE
   }

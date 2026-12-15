@@ -15,19 +15,33 @@ needs by itself: install the plugin, open the panel.
 
 ## What you get
 
-- **Trace:** one line per step, newest turn first, with your prompt as each turn's header. A row says
-  what the step did ("Ran npm test", "Edited session.ts"), then its most notable number (processes,
-  peak RAM or files, or tokens for the model's own steps) and its duration. Failed steps show the
-  last lines of their output. Steps that left processes running list them with a guarded **Kill**.
-  Subagent steps fold under the call that launched them. In a wide panel each row also gets a
-  timing bar, with idle gaps folded out.
-- **Summary** on top: failures and leftover processes (click either to filter), and the session's
-  CPU, peak RAM, processes, files and tokens.
-- **Statistics** (click the row of numbers): working time, tokens, CPU and processes for each turn,
-  as four charts on one turn axis (hover a turn to see it in all four, click it to open it in the
-  list), then the time by kind of step and the slowest steps. Time spent waiting for your answer
-  to a question or a plan is kept out of working time.
-- **Search and filters:** All, Failed, Slow (over 5 s) and Processes (touched the OS).
+- **Trace:** one line per step, newest first: the newest turn on top, with your prompt as its header
+  and its latest step right under it. A row says what the step did ("Ran npm test", "Edited
+  session.ts"), then its most notable number (processes, peak RAM or files, or output tokens for the
+  model's own steps) and its duration. Failed steps show the last lines of their output. Steps that
+  left processes running list them with a guarded **Kill**. Subagent steps fold under the call that
+  launched them, newest first too. In a wide panel each row also gets a timing bar, with idle gaps
+  folded out.
+- **Live:** while a turn runs, its new steps appear at the top. Scroll away or open a step, and new
+  steps arrive without moving what you're reading: a line under the filters counts them, and *Show*
+  (or *Jump to latest* in the turn's header) takes you back. **Pause** holds the list still while
+  the counts above it keep updating.
+- **The agent's state** in the header, from Orca: Working, Waiting for you (a question or an
+  approval), Finished, Stopped or Failed, and for how long.
+- **Summary** on top: failures and leftover processes (click either to filter), then the session's
+  cost at API prices (Claude Code's own estimate: on a Pro or Max plan it isn't what you pay), CPU,
+  peak RAM, processes and files.
+- **Statistics** (click the row of numbers): working time, output tokens, CPU and processes for each
+  turn, as four charts on one turn axis. Hover a turn to see it in all four and to pick it out in
+  the list; click it to scroll there. Then the time by kind of step, the slowest steps, and the
+  tokens: fresh input, read from the prompt cache, written to it, and output. Time spent waiting for
+  your answer to a question or a plan is kept out of working time.
+- **Changes:** a turn's *N file changes* lists the files it created, modified or deleted, split into
+  those edited with Claude's own tools and those changed by commands, which Claude Code's `/rewind`
+  doesn't undo.
+- **Search** marks matches in place: Enter and Shift+Enter step through them ("3 / 41"), and
+  *Matches only* hides the rest. **Filters:** All, Failed, Slow (over 5 s) and Processes (touched
+  the OS).
 - **Inspector** for the selected step (`j`/`k` to move, `Esc` to close) with these tabs:
   - Summary: status, duration, exit code, CPU, memory, disk, the error, leftover processes and the
     process tree
@@ -35,11 +49,12 @@ needs by itself: install the plugin, open the panel.
   - Processes, with command lines
   - Files
   - **Explain with AI**: your own coding agent (Claude Code by default, or Codex or Gemini CLI) runs
-    once, headless and without tools, and explains the call. It uses the agent's own sign-in, so
-    there is no API key. Failed steps also get an *Explain with AI* button in the list.
+    once, headless, and explains the call: Claude Code without tools, Codex in a read-only sandbox,
+    Gemini CLI with its own defaults. It uses the agent's own sign-in, so there is no API key.
+    Failed steps also get an *Explain with AI* button in the list.
 - **Its own tab:** press *Open in tab* in the panel, or run **Agent Inspector: Open in tab** from the
-  command palette. In the sidebar the inspector slides in over the list; in a tab it docks on the
-  right, showing Statistics until you pick a step.
+  command palette. In the sidebar the inspector opens under the list (drag the divider between them
+  to resize it); in a tab it docks on the right, showing Statistics until you pick a step.
 
 The panel follows the agent in the workspace you're looking at. Click its title to pick any other
 Claude Code session on this computer instead: they're grouped by folder, with their branch and, for
@@ -220,9 +235,10 @@ cd daemon; cargo build --release; cd ..
 mkdir bin; copy daemon\target\release\remora.exe bin\remora-x86_64-pc-windows-msvc.exe
 ```
 
-CI runs formatting, clippy and both test suites on Windows, Linux and macOS (Apple Silicon) for every
-push, and checks that the repository has no binary files: Orca's catalog leaves out a release with
-executables, archives, symlinks, or fonts other than WOFF and WOFF2.
+CI runs formatting, clippy and the daemon's tests (unit and end-to-end) on Windows, Linux and macOS
+(Apple Silicon) for every push, and checks that the repository has no binary files: Orca's catalog
+leaves out a release with executables, archives, symlinks, or fonts other than WOFF and WOFF2. The
+worker's tests need the Orca CLI, so they run locally (`orca plugin test .`), not in CI.
 
 ### Release
 
@@ -242,13 +258,16 @@ build and check the binaries.
 ## Limits
 
 - **Claude Code transcripts only** for now. Codex keeps similar logs under `~/.codex/sessions`.
-- **Short-lived processes.** On Windows none are missed: each agent runs in a job object of remora's
-  own, so Windows reports every process it starts the moment it starts, and remora keeps its final
-  numbers. Linux and macOS give unprivileged programs no such event, so remora scans the agents'
-  process trees every 5 ms; a process that lives under 5 ms can be missed there.
+- **Short-lived processes.** On Windows each agent runs in a job object of remora's own, so Windows
+  reports the processes it starts as they start, and remora keeps their final numbers. Windows
+  treats those reports as notifications it doesn't guarantee to deliver, so a process can still be
+  missed, though rarely. Linux and macOS give unprivileged programs no such event, so remora scans
+  the agents' process trees every 5 ms; a process that lives under 5 ms can be missed there.
 - **Files.** File changes are seen only inside the session's working folder, and file *reads* not at
   all. Recording every file a subprocess reads needs kernel tracing (ETW, fanotify or eBPF, Endpoint
-  Security), which requires admin rights.
+  Security), which requires admin rights. Package folders, build output and caches (`node_modules`,
+  `target`, `__pycache__`, `.venv` and the like) are left out. remora keeps up to 2,000 changes per
+  step and 20,000 per session; past that it only counts them, and the panel says so.
 - Attribution between **parallel tool calls** in the same session is a best guess (it prefers the
   shell tool).
 

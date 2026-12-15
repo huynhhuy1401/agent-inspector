@@ -324,9 +324,11 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('remora.sessions', async () => (await call(orca, { cmd: 'sessions', limit: 60 })).sessions)
 
-  orca.panels.handle('remora.trace', async ({ session, since, limit, model }) => {
-    const v = await call(orca, { cmd: 'trace', session, since, limit: limit ?? 120, model: model ?? true })
-    return v.unchanged ? { unchanged: true, version: v.version } : { unchanged: false, ...firstPiece(v) }
+  orca.panels.handle('remora.trace', async ({ session, since, epoch, limit, model }) => {
+    const v = await call(orca, { cmd: 'trace', session, since, epoch, limit: limit ?? 120, model: model ?? true })
+    // `epoch` names the daemon's run, which its versions belong to (remora 0.2.4 sends none).
+    if (v.unchanged) return v.epoch === undefined ? { unchanged: true, version: v.version } : { unchanged: true, version: v.version, epoch: v.epoch }
+    return { unchanged: false, ...firstPiece(v) }
   })
   orca.panels.handle('remora.trace.rest', ({ token }) => nextPiece(token))
 

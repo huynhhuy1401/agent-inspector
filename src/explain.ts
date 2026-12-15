@@ -1,6 +1,7 @@
 // "Explain with AI": runs the coding-agent CLI the person already uses (Claude Code, Codex or
-// Gemini) once, headless and without tools, and returns its answer. No API key: the agent uses
-// its own sign-in, the same as when Orca runs it.
+// Gemini) once, headless, and returns its answer: Claude Code without tools, Codex in a read-only
+// sandbox, Gemini CLI with its defaults. No API key: the agent uses its own sign-in, the same as
+// when Orca runs it.
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { resolveExe } from './platform'

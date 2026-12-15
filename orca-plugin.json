@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "agent-inspector",
   "name": "Agent Inspector",
-  "version": "0.2.4",
-  "description": "See what your coding agent really did: a live trace of every step, with each tool call's process tree, CPU, memory, disk, files touched and processes left running. Windows, Linux and macOS (Apple Silicon), with nothing else to install: it downloads its open-source helper, remora, on first use.",
+  "version": "0.2.5",
+  "description": "See what Claude Code really did: a live trace of every step, newest first, with each tool call's processes, CPU, memory, disk and files, what it left running, and statistics for each turn. Windows, Linux and macOS (Apple Silicon); it downloads its open-source helper, remora, on first use.",
   "repository": "https://github.com/huynhhuy1401/agent-inspector",
   "license": "MIT",
   "engines": {
@@ -45,7 +45,7 @@
       {
         "key": "explainAgent",
         "title": "Agent for \"Explain with AI\"",
-        "description": "The coding-agent CLI that explains a tool call: claude (Claude Code), codex or gemini. It runs once, headless and without tools, using its own sign-in.",
+        "description": "The coding-agent CLI that explains a tool call: claude (Claude Code), codex or gemini. It runs once, headless, with its own sign-in: Claude Code without tools, Codex in a read-only sandbox, Gemini CLI with its defaults.",
         "type": "string",
         "default": "claude"
       }
@@ -87,9 +87,14 @@
   ],
   "cover": {
     "path": "assets/cover.png",
-    "alt": "Agent Inspector in an Orca tab: an agent's steps grouped by prompt, and a failed npm test open in the inspector with its error and process tree"
+    "alt": "Agent Inspector in an Orca tab: the newest turn on top with its latest step first, and a failed npm test open beside the list with its error and process tree"
   },
   "screenshots": [
+    {
+      "path": "assets/screenshot-stats.png",
+      "alt": "Statistics for a 12-turn session: working time, output tokens, CPU and processes for each turn, then time by kind of step and the slowest steps",
+      "caption": "Statistics for each turn"
+    },
     {
       "path": "assets/screenshot-leftover.png",
       "alt": "A dev server the agent left running on port 5173, shown with its process tree and a Kill button",

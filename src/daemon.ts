@@ -49,6 +49,9 @@ export function ask<T = any>(req: Record<string, unknown>, timeoutMs = 4000): Pr
       // No pipe or socket file (ENOENT), or a socket left by a daemon that died (ECONNREFUSED).
       finish(() => reject(new DaemonError(e.code === 'ENOENT' || e.code === 'ECONNREFUSED' ? 'remora daemon is not running' : e.message)))
     )
+    // A daemon that hangs up without answering (it died mid-request) fails the request now, not
+    // when the timeout runs out. After an answer or an error this does nothing.
+    sock.on('close', () => finish(() => reject(new DaemonError('remora closed the connection without answering'))))
   })
 }
 

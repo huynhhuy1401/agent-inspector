@@ -39,7 +39,12 @@ pub struct Span {
     pub input: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub output: String,
+    /// A model request's tokens, kept apart because they cost and mean different things: fresh
+    /// input, input read back from the prompt cache, input written to it, and output. Adding the
+    /// cached ones up across requests counts the same context again on every request.
     pub tokens_in: u64,
+    pub tokens_cache_read: u64,
+    pub tokens_cache_write: u64,
     pub tokens_out: u64,
 }
 
@@ -183,7 +188,7 @@ impl TranscriptParser {
 
         // Model span for this message.
         let sid = format!("m:{msg_id}");
-        let (tin, tout) = usage(msg.get("usage"));
+        let u = Usage::of(msg.get("usage"));
         let idx = match self.index.get(&sid) {
             Some(&i) => i,
             None => {
@@ -201,6 +206,8 @@ impl TranscriptParser {
                     input: String::new(),
                     output: String::new(),
                     tokens_in: 0,
+                    tokens_cache_read: 0,
+                    tokens_cache_write: 0,
                     tokens_out: 0,
                 })
             }
@@ -208,8 +215,11 @@ impl TranscriptParser {
         {
             let s = &mut self.spans[idx];
             s.end_ms = Some(s.end_ms.unwrap_or(ts).max(ts));
-            s.tokens_in = s.tokens_in.max(tin);
-            s.tokens_out = s.tokens_out.max(tout);
+            // A message comes in several records, each with the usage so far.
+            s.tokens_in = s.tokens_in.max(u.input);
+            s.tokens_cache_read = s.tokens_cache_read.max(u.cache_read);
+            s.tokens_cache_write = s.tokens_cache_write.max(u.cache_write);
+            s.tokens_out = s.tokens_out.max(u.output);
             for b in &blocks {
                 match b.get("type").and_then(Value::as_str) {
                     Some("text") => {
@@ -272,6 +282,8 @@ impl TranscriptParser {
                 ),
                 output: String::new(),
                 tokens_in: 0,
+                tokens_cache_read: 0,
+                tokens_cache_write: 0,
                 tokens_out: 0,
             });
         }
@@ -316,13 +328,28 @@ impl TranscriptParser {
     }
 }
 
-fn usage(u: Option<&Value>) -> (u64, u64) {
-    let Some(u) = u else { return (0, 0) };
-    let g = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
-    (
-        g("input_tokens") + g("cache_creation_input_tokens") + g("cache_read_input_tokens"),
-        g("output_tokens"),
-    )
+/// A model request's token usage, as the API reports it.
+#[derive(Default)]
+struct Usage {
+    input: u64,
+    cache_read: u64,
+    cache_write: u64,
+    output: u64,
+}
+
+impl Usage {
+    fn of(u: Option<&Value>) -> Self {
+        let Some(u) = u else {
+            return Self::default();
+        };
+        let g = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+        Self {
+            input: g("input_tokens"),
+            cache_read: g("cache_read_input_tokens"),
+            cache_write: g("cache_creation_input_tokens"),
+            output: g("output_tokens"),
+        }
+    }
 }
 
 /// The person's words in a user record: the first text block that is not injected context
@@ -475,7 +502,16 @@ mod tests {
         let m1 = p.span("m:msg_1").unwrap();
         assert_eq!(m1.kind, SpanKind::Model);
         assert_eq!(m1.end_ms.unwrap() - m1.start_ms, 3000); // user prompt at :00 → last block at :03
-        assert_eq!((m1.tokens_in, m1.tokens_out), (100, 40));
+                                                            // Fresh input and cache reads stay apart, and the message's last record has the totals.
+        assert_eq!(
+            (
+                m1.tokens_in,
+                m1.tokens_cache_read,
+                m1.tokens_cache_write,
+                m1.tokens_out
+            ),
+            (10, 90, 0, 40)
+        );
         assert_eq!(m1.label, "→ Bash, Read");
         let m2 = p.span("m:msg_2").unwrap();
         assert_eq!(m2.start_ms, parse_ts("2026-12-07T16:00:10.000Z").unwrap());

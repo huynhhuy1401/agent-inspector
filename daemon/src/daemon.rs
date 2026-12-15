@@ -30,6 +30,19 @@ const PORTS_EVERY_N_SAMPLES: u32 = 13;
 static WATCHED: AtomicUsize = AtomicUsize::new(0);
 
 pub fn run(idle_exit_secs: Option<u64>) -> ! {
+    // One lock guards all the state, so a thread that panics while holding it would leave every
+    // later request failing while the pipe stays taken, and no new daemon could start. So a panic
+    // ends the process, saying so in remora.log (stderr), and the plugin starts a fresh daemon.
+    // Release builds abort on a panic anyway (Cargo.toml); this also covers debug builds.
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        eprintln!(
+            "remora: {} a thread panicked, exiting so a fresh daemon can start",
+            chrono::Utc::now().to_rfc3339()
+        );
+        report(info);
+        std::process::exit(101);
+    }));
     let listener = match Listener::bind() {
         Ok(l) => l,
         Err(_) => {
@@ -307,9 +320,10 @@ fn handle(state: &Arc<Mutex<State>>, req: Value) -> Value {
                 return json!({ "ok": false, "error": "unknown session" });
             }
             let since = req.get("since").and_then(Value::as_u64);
+            let epoch = req.get("epoch").and_then(Value::as_i64);
             let limit = req.get("limit").and_then(Value::as_u64).unwrap_or(200) as usize;
             let with_model = req.get("model").and_then(Value::as_bool).unwrap_or(true);
-            st.trace_view(&session, since, limit, with_model)
+            st.trace_view(&session, since, epoch, limit, with_model)
         }
         "span" => {
             ensure_session(&mut st, &session);
